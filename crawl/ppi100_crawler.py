@@ -6,7 +6,9 @@
 
 import logging
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Optional, Set, Tuple
 
 import requests
@@ -25,10 +27,9 @@ HEADERS = {
     "Referer": "https://www.100ppi.com/",
 }
 DEFAULT_COOKIES = {"HW_CHECK": "1", "HW_CHECK_BROWSER_FLAG": "1"}
-MAX_RETRIES = 3
-RETRY_BACKOFF = 2.0
 
 DEFAULT_INCLUDE_CATS = (11, 12, 13, 14, 15, 16, 18)
+DEFAULT_MAX_WORKERS = 10
 
 # cat 14 (化工) 中有期货对应的品种名
 FUTURES_CHEMICALS = frozenset({
@@ -37,6 +38,11 @@ FUTURES_CHEMICALS = frozenset({
     "双酚A", "环氧丙烷", "己内酰胺", "MDI", "TDI", "丁二烯",
     "苯酐", "顺酐", "DOP", "DBP", "异辛醇", "正丁醇", "液氨",
     "硫酸", "硝酸", "磷酸", "萤石", "氢氟酸", "丙烯酸",
+})
+
+# 自动生成的低质量文章标题关键词
+EXCLUDED_TITLE_KW = frozenset({
+    "报价动态", "均差", "均线", "基准价",
 })
 
 DETAIL_LINK_RE = re.compile(
@@ -56,14 +62,17 @@ class PPI100Crawler:
         include_cats: Tuple[int, ...] = DEFAULT_INCLUDE_CATS,
         pages_per_variety: int = 1,
         delay: float = 1.0,
+        max_workers: int = DEFAULT_MAX_WORKERS,
     ):
         self.include_cats = set(include_cats)
         self.pages_per_variety = pages_per_variety
         self.delay = delay
+        self.max_workers = max_workers
         self._seen_ids: Set[str] = set()
         self._varieties: Dict[int, Dict[int, str]] = {}
         self._discovered = False
         self.total_fetched: int = 0
+        self._lock = threading.Lock()
 
         self._session = requests.Session()
         self._session.headers.update(HEADERS)
@@ -71,12 +80,10 @@ class PPI100Crawler:
 
     def _bypass_hw_check(self) -> bool:
         """绕过 HW_CHECK 反爬"""
-        # 先尝试固定cookie
         r = self._session.get(LIST_URL, timeout=15)
         if len(r.text) > 5000 and 'list-11--' in r.text:
             return True
 
-        # 解析JS挑战
         m = JS_CHALLENGE_RE.search(r.text)
         if m:
             self._session.cookies.set(
@@ -113,7 +120,6 @@ class PPI100Crawler:
                 continue
             if cat_id not in self.include_cats:
                 continue
-            # cat 14 只取期货相关品种
             if cat_id == 14 and name not in FUTURES_CHEMICALS:
                 continue
             if cat_id not in all_varieties:
@@ -125,23 +131,39 @@ class PPI100Crawler:
         total = sum(len(subs) for subs in all_varieties.values())
         logger.info("生意社品种发现完成: %d 个品种 (%d 个分类)", total, len(all_varieties))
 
+    def init_baseline(self) -> List[Dict]:
+        """初始化基线：填充 _seen_ids 并返回发现的所有条目"""
+        self._ensure_discovered()
+        return self._fetch_all_concurrent()
+
     def fetch_latest(self) -> List[Dict]:
         """遍历所有品种列表页，提取新详情链接"""
         self._ensure_discovered()
-        new_entries = []
+        entries = self._fetch_all_concurrent()
+        self.total_fetched += len(entries)
+        return entries
 
-        for cat_id, subs in self._varieties.items():
-            for prod_id, variety_name in subs.items():
-                try:
-                    entries = self._fetch_variety_entries(cat_id, prod_id, variety_name)
-                    new_entries.extend(entries)
-                    time.sleep(self.delay)
-                except Exception as e:
-                    logger.warning("品种[%d-%d] %s 抓取失败: %s",
-                                   cat_id, prod_id, variety_name, e)
+    def _fetch_all_concurrent(self) -> List[Dict]:
+        """并发遍历所有品种列表页"""
+        tasks = [
+            (cat_id, prod_id, name)
+            for cat_id, subs in self._varieties.items()
+            for prod_id, name in subs.items()
+        ]
+        all_entries: List[Dict] = []
 
-        self.total_fetched += len(new_entries)
-        return new_entries
+        def _fetch_one(cat_id, prod_id, name):
+            try:
+                return self._fetch_variety_entries(cat_id, prod_id, name)
+            except Exception:
+                return []
+
+        with ThreadPoolExecutor(max_workers=self.max_workers) as ex:
+            futures = {ex.submit(_fetch_one, c, p, n): n for c, p, n in tasks}
+            for f in as_completed(futures):
+                all_entries.extend(f.result())
+
+        return all_entries
 
     def _fetch_variety_entries(
         self, cat_id: int, prod_id: int, variety_name: str
@@ -159,15 +181,19 @@ class PPI100Crawler:
                 continue
 
             for m in DETAIL_LINK_RE.finditer(r.text):
-                href = m.group(1)
                 raw_title = m.group(2).strip()
                 if not raw_title:
                     continue
+                if any(kw in raw_title for kw in EXCLUDED_TITLE_KW):
+                    continue
+
+                href = m.group(1)
                 article_id = href.split('-')[-1]
 
-                if article_id in self._seen_ids:
-                    continue
-                self._seen_ids.add(article_id)
+                with self._lock:
+                    if article_id in self._seen_ids:
+                        continue
+                    self._seen_ids.add(article_id)
 
                 detail_url = f"{BASE_URL}/news/{href}.html"
                 new_entries.append({
@@ -178,24 +204,6 @@ class PPI100Crawler:
                 })
 
         return new_entries
-
-    def init_baseline(self) -> List[Dict]:
-        """初始化基线: 预填充所有可见ID，不返回数据"""
-        self._ensure_discovered()
-        for cat_id, subs in self._varieties.items():
-            for prod_id, _variety_name in subs.items():
-                try:
-                    url = f"{BASE_URL}/news/list-{cat_id}--{prod_id}-1.html"
-                    r = self._session.get(url, timeout=15)
-                    if len(r.text) < 5000:
-                        continue
-                    for m in DETAIL_LINK_RE.finditer(r.text):
-                        article_id = m.group(1).split('-')[-1]
-                        self._seen_ids.add(article_id)
-                    time.sleep(self.delay * 0.5)
-                except Exception:
-                    continue
-        return []
 
     @property
     def variety_count(self) -> int:

@@ -963,9 +963,6 @@ class PPI100Adapter(MonitorAdapter):
                 self._state.status = MonitorStatus.ERROR
                 self._state.last_error = "生意社 HW_CHECK 绕过失败"
                 return
-            crawler.init_baseline()
-            self._state.extra["variety_count"] = crawler.variety_count
-            self._state.extra["seen_ids_count"] = crawler.seen_count
         except Exception as e:
             self._state.status = MonitorStatus.ERROR
             self._state.last_error = f"生意社初始化失败: {e}"
@@ -974,48 +971,39 @@ class PPI100Adapter(MonitorAdapter):
         output_path = Path(self.output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
 
+        # 首轮：init_baseline 同时填充 _seen_ids 并返回数据
+        try:
+            initial_entries = crawler.init_baseline()
+        except Exception as e:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"生意社基线建立失败: {e}"
+            return
+
+        self._state.extra["variety_count"] = crawler.variety_count
+        self._state.extra["seen_ids_count"] = crawler.seen_count
+
+        # 处理首批数据
+        self._process_entries(initial_entries, formatter, crawler._session, output_path)
+
         while not self.should_stop():
             if not self.wait_if_paused():
                 break
 
             try:
                 new_entries = crawler.fetch_latest()
-
-                formatted_items = []
-                saved_count = 0
-                for entry in new_entries:
-                    try:
-                        detail_html = self._fetch_detail(crawler._session, entry["url"])
-                        if not detail_html:
-                            continue
-                        standard_data = formatter.format_to_standard(
-                            detail_html, entry["url"], entry["variety"]
-                        )
-                        self._save_item(standard_data, output_path)
-                        formatted_items.append(standard_data)
-                        saved_count += 1
-                    except Exception as e:
-                        logger.warning(f"生意社保存单条失败: {e}")
+                self._process_entries(new_entries, formatter, crawler._session, output_path)
 
                 finished_at = datetime.now()
-                self._state.items_count = saved_count
-                self._state.total_items += saved_count
-                self._state.extra["total_fetched"] = crawler.total_fetched
-                self._state.extra["seen_ids_count"] = crawler.seen_count
                 self._state.last_run = finished_at
                 self._state.last_error = None
 
-                if saved_count > 0:
+                if len(new_entries) > 0:
                     self._idle_rounds = 0
-                    recent = [
-                        {"title": fd["title"], "time": fd["publish_time"]}
-                        for fd in formatted_items[:5]
-                    ]
-                    self._state.extra["last_items"] = recent
-                    self._state.extra["recent_items"] = recent
                 else:
                     self._idle_rounds += 1
 
+                self._state.extra["total_fetched"] = crawler.total_fetched
+                self._state.extra["seen_ids_count"] = crawler.seen_count
                 self._state.extra["next_run_at"] = (
                     finished_at + timedelta(seconds=self._compute_wait())
                 )
@@ -1030,6 +1018,36 @@ class PPI100Adapter(MonitorAdapter):
 
             if not self.wait_interval(self._compute_wait()):
                 break
+
+    def _process_entries(self, entries, formatter, session, output_path):
+        """处理条目列表：抓取详情页、格式化、保存"""
+        saved_count = 0
+        formatted_items = []
+
+        for entry in entries:
+            try:
+                detail_html = self._fetch_detail(session, entry["url"])
+                if not detail_html:
+                    continue
+                standard_data = formatter.format_to_standard(
+                    detail_html, entry["url"], entry["variety"]
+                )
+                self._save_item(standard_data, output_path)
+                formatted_items.append(standard_data)
+                saved_count += 1
+            except Exception as e:
+                logger.warning(f"生意社保存单条失败: {e}")
+
+        self._state.items_count = saved_count
+        self._state.total_items += saved_count
+
+        if saved_count > 0:
+            recent = [
+                {"title": fd["title"], "time": fd["publish_time"]}
+                for fd in formatted_items[:5]
+            ]
+            self._state.extra["last_items"] = recent
+            self._state.extra["recent_items"] = recent
 
     def _compute_wait(self) -> int:
         if self._idle_rounds == 0:
