@@ -18,14 +18,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from monitor.manager import MonitorManager
-from monitor.adapters import WallStreetCNAdapter, InvestingAdapter, LongZhongAdapter, Jin10Adapter
+from monitor.adapters import WallStreetCNAdapter, InvestingAdapter, LongZhongAdapter, Jin10Adapter, PPI100Adapter
 from monitor.unified_ui import UnifiedMonitorUI
 
 
 def parse_args():
     """解析命令行参数"""
     parser = argparse.ArgumentParser(
-        description="统一监控系统 - 集成隆众/华尔街见闻/Investing.com/金十数据",
+        description="统一监控系统 - 集成隆众/华尔街见闻/Investing.com/金十数据/生意社",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
@@ -185,6 +185,26 @@ def parse_args():
         help="禁用金十数据监控",
     )
 
+    # 生意社配置
+    parser.add_argument(
+        "--ppi100-interval",
+        type=int,
+        default=300,
+        help="生意社轮询间隔（秒），默认 300",
+    )
+    parser.add_argument(
+        "--ppi100-cats",
+        nargs="+",
+        type=int,
+        default=[11, 12, 13, 14, 15, 16, 18],
+        help="生意社主分类（11=能源 12=有色 13=钢铁 14=化工 15=橡塑 16=纺织 18=农副）",
+    )
+    parser.add_argument(
+        "--disable-ppi100",
+        action="store_true",
+        help="禁用生意社监控",
+    )
+
     # UI 配置
     parser.add_argument(
         "--refresh-rate",
@@ -253,6 +273,15 @@ def main():
             include_channels=tuple(args.jin10_channels),
         )
         manager.register(jin10_adapter)
+        enabled_count += 1
+
+    if not args.disable_ppi100:
+        print(f"✅ 生意社: {len(args.ppi100_cats)} 个分类")
+        ppi100_adapter = PPI100Adapter(
+            interval=args.ppi100_interval,
+            include_cats=tuple(args.ppi100_cats),
+        )
+        manager.register(ppi100_adapter)
         enabled_count += 1
 
     if enabled_count == 0:

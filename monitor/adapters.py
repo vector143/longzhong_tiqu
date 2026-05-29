@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
 
+import requests
+
 logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -913,3 +915,148 @@ class Jin10Adapter(MonitorAdapter):
 
         with open(filepath, "w", encoding="utf-8") as f:
             json.dump(standard_data, f, ensure_ascii=False, indent=2)
+
+
+DEFAULT_PPI100_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
+
+class PPI100Adapter(MonitorAdapter):
+    """生意社监控适配器"""
+
+    def __init__(
+        self,
+        interval: int = 300,
+        include_cats: tuple = (11, 12, 13, 14, 15, 16, 18),
+        pages_per_variety: int = 1,
+        output_dir: Optional[str] = None,
+    ):
+        super().__init__(name="生意社")
+        self.interval = interval
+        self.include_cats = include_cats
+        self.pages_per_variety = pages_per_variety
+        self.output_dir = str(output_dir or DEFAULT_PPI100_OUTPUT_DIR)
+        self._configure_runtime_metadata(
+            mode="single-loop",
+            worker_count=1,
+        )
+        self._state.extra["interval"] = interval
+        self._state.extra["interval_unit"] = "seconds"
+        self._state.extra["include_cats"] = list(include_cats)
+        self._state.extra["output_dir"] = self.output_dir
+        self._state.extra["total_fetched"] = 0
+        self._state.extra["variety_count"] = 0
+        self._state.extra["seen_ids_count"] = 0
+        self._idle_rounds = 0
+
+    def _run(self):
+        from crawl.ppi100_crawler import PPI100Crawler  # noqa: F811
+        from crawl.ppi100_formatter import PPI100Formatter  # noqa: F811
+
+        crawler = PPI100Crawler(
+            include_cats=self.include_cats,
+            pages_per_variety=self.pages_per_variety,
+        )
+        formatter = PPI100Formatter()
+
+        try:
+            if not crawler._bypass_hw_check():
+                self._state.status = MonitorStatus.ERROR
+                self._state.last_error = "生意社 HW_CHECK 绕过失败"
+                return
+            crawler.init_baseline()
+            self._state.extra["variety_count"] = crawler.variety_count
+            self._state.extra["seen_ids_count"] = crawler.seen_count
+        except Exception as e:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"生意社初始化失败: {e}"
+            return
+
+        output_path = Path(self.output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        while not self.should_stop():
+            if not self.wait_if_paused():
+                break
+
+            try:
+                new_entries = crawler.fetch_latest()
+
+                formatted_items = []
+                saved_count = 0
+                for entry in new_entries:
+                    try:
+                        detail_html = self._fetch_detail(crawler._session, entry["url"])
+                        if not detail_html:
+                            continue
+                        standard_data = formatter.format_to_standard(
+                            detail_html, entry["url"], entry["variety"]
+                        )
+                        self._save_item(standard_data, output_path)
+                        formatted_items.append(standard_data)
+                        saved_count += 1
+                    except Exception as e:
+                        logger.warning(f"生意社保存单条失败: {e}")
+
+                finished_at = datetime.now()
+                self._state.items_count = saved_count
+                self._state.total_items += saved_count
+                self._state.extra["total_fetched"] = crawler.total_fetched
+                self._state.extra["seen_ids_count"] = crawler.seen_count
+                self._state.last_run = finished_at
+                self._state.last_error = None
+
+                if saved_count > 0:
+                    self._idle_rounds = 0
+                    recent = [
+                        {"title": fd["title"], "time": fd["publish_time"]}
+                        for fd in formatted_items[:5]
+                    ]
+                    self._state.extra["last_items"] = recent
+                    self._state.extra["recent_items"] = recent
+                else:
+                    self._idle_rounds += 1
+
+                self._state.extra["next_run_at"] = (
+                    finished_at + timedelta(seconds=self._compute_wait())
+                )
+
+            except Exception as e:
+                finished_at = datetime.now()
+                self._state.last_error = f"生意社轮询失败: {e}"
+                self._state.items_count = 0
+                self._state.extra["next_run_at"] = (
+                    finished_at + timedelta(seconds=10)
+                )
+
+            if not self.wait_interval(self._compute_wait()):
+                break
+
+    def _compute_wait(self) -> int:
+        if self._idle_rounds == 0:
+            return self.interval
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
+
+    @staticmethod
+    def _save_item(standard_data: dict, output_path: Path) -> None:
+        article_id = standard_data.get("article_id", "unknown")
+        date_str = standard_data.get("date", "").replace("-", "")
+        if not date_str:
+            date_str = datetime.now().strftime("%Y%m%d")
+        filename = f"PPI100_{date_str}_{article_id}.json"
+        filepath = output_path / filename
+        if filepath.exists():
+            return
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(standard_data, f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _fetch_detail(session: requests.Session, url: str, timeout: int = 15) -> Optional[str]:
+        for _attempt in range(3):
+            try:
+                resp = session.get(url, timeout=timeout)
+                resp.encoding = "utf-8"
+                if resp.status_code == 200:
+                    return resp.text
+            except Exception:
+                time.sleep(2)
+        return None
