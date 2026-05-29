@@ -93,13 +93,21 @@ class Jin10Crawler:
         return new_items
 
     def init_baseline(self) -> List[Dict[str, Any]]:
-        """初始化基线：获取当前快照并记录last_id，不返回数据"""
+        """初始化基线：记录last_id并返回当前快照数据"""
         raw_items = self.fetch_raw()
         if raw_items:
             ids = [self._parse_id(item["id"]) for item in raw_items if item.get("id")]
             if ids:
                 self.last_id = max(ids)
-        return []
+
+        # 返回过滤后的数据（与 fetch_latest 逻辑一致）
+        result = []
+        for item in raw_items:
+            if not self._should_include(item):
+                continue
+            result.append(item)
+        self.total_fetched += len(result)
+        return result
 
     def _should_include(self, item: Dict[str, Any]) -> bool:
         channels = item.get("channel", [])

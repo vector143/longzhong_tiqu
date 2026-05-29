@@ -837,7 +837,7 @@ class Jin10Adapter(MonitorAdapter):
         formatter = Jin10Formatter()
 
         try:
-            crawler.init_baseline()
+            initial_items = crawler.init_baseline()
             self._state.extra["last_id"] = crawler.last_id
         except Exception as e:
             self._state.status = MonitorStatus.ERROR
@@ -847,40 +847,26 @@ class Jin10Adapter(MonitorAdapter):
         output_path = Path(self.output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
 
+        # 处理首批数据
+        if initial_items:
+            self._process_jin10_items(initial_items, formatter, output_path)
+
         while not self.should_stop():
             if not self.wait_if_paused():
                 break
 
             try:
                 new_items = crawler.fetch_latest()
-
-                formatted_items = []
-                saved_count = 0
-                for item in new_items:
-                    try:
-                        standard_data = formatter.format_to_standard(item)
-                        self._save_item(standard_data, output_path)
-                        formatted_items.append(standard_data)
-                        saved_count += 1
-                    except Exception as e:
-                        logger.warning(f"金十保存单条失败: {e}")
+                self._process_jin10_items(new_items, formatter, output_path)
 
                 finished_at = datetime.now()
-                self._state.items_count = saved_count
-                self._state.total_items += saved_count
                 self._state.extra["total_fetched"] = crawler.total_fetched
                 self._state.extra["last_id"] = crawler.last_id
                 self._state.last_run = finished_at
                 self._state.last_error = None
 
-                if saved_count > 0:
+                if len(new_items) > 0:
                     self._idle_rounds = 0
-                    recent = [
-                        {"title": fd["title"], "time": fd["publish_time"]}
-                        for fd in formatted_items[:5]
-                    ]
-                    self._state.extra["last_items"] = recent
-                    self._state.extra["recent_items"] = recent
                 else:
                     self._idle_rounds += 1
 
@@ -898,6 +884,29 @@ class Jin10Adapter(MonitorAdapter):
 
             if not self.wait_interval(self._compute_wait()):
                 break
+
+    def _process_jin10_items(self, items, formatter, output_path):
+        formatted_items = []
+        saved_count = 0
+        for item in items:
+            try:
+                standard_data = formatter.format_to_standard(item)
+                self._save_item(standard_data, output_path)
+                formatted_items.append(standard_data)
+                saved_count += 1
+            except Exception as e:
+                logger.warning(f"金十保存单条失败: {e}")
+
+        self._state.items_count = saved_count
+        self._state.total_items += saved_count
+
+        if saved_count > 0:
+            recent = [
+                {"title": fd["title"], "time": fd["publish_time"]}
+                for fd in formatted_items[:5]
+            ]
+            self._state.extra["last_items"] = recent
+            self._state.extra["recent_items"] = recent
 
     def _compute_wait(self) -> int:
         if self._idle_rounds == 0:
