@@ -1092,6 +1092,7 @@ class PPI100Adapter(MonitorAdapter):
         m = re.search(r'detail-(\d{8})-', url)
         if m:
             return m.group(1)
+        logger.warning("无法从URL提取日期: %s，使用今天", url)
         return datetime.now().strftime("%Y%m%d")
 
     def _compute_wait(self) -> int:
@@ -1151,6 +1152,7 @@ class QHRBAdapter(MonitorAdapter):
         self._state.extra["output_dir"] = self.output_dir
         self._state.extra["total_fetched"] = 0
         self._idle_rounds = 0
+        self._saved_ids: set = set()
 
     def _run(self):
         from crawl.qhrb_crawler import QHRBCrawler
@@ -1211,15 +1213,14 @@ class QHRBAdapter(MonitorAdapter):
         return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
 
     def _process_entries(self, entries, formatter, session, output_path):
-        # QHRB URL 不含日期，扫描已有文件提取 article_id 跳过
-        existing_ids = set()
-        if output_path.exists():
+        # 首次调用时从文件系统加载已有ID，后续用内存集合
+        if not self._saved_ids and output_path.exists():
             for fpath in output_path.glob("QHRB_*.json"):
                 parts = fpath.stem.split("_", 2)
                 if len(parts) == 3:
-                    existing_ids.add(parts[2])
+                    self._saved_ids.add(parts[2])
 
-        pending = [e for e in entries if e["article_id"] not in existing_ids]
+        pending = [e for e in entries if e["article_id"] not in self._saved_ids]
         if not pending:
             self._state.items_count = 0
             return
@@ -1253,6 +1254,7 @@ class QHRBAdapter(MonitorAdapter):
                 self._save_item(standard_data, output_path)
                 formatted_items.append(standard_data)
                 saved_count += 1
+                self._saved_ids.add(standard_data["article_id"])
             except Exception as e:
                 logger.warning(f"期货日报保存单条失败: {e}")
 
