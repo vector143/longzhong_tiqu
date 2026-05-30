@@ -101,12 +101,13 @@ class PPI100Crawler:
         return False
 
     def _ensure_session_valid(self):
-        """每轮前检查 session 是否有效，过期则重新 bypass"""
+        """每轮前检查 session 是否有效，过期则重新 bypass。失败抛异常避免退避"""
         r = self._session.get(LIST_URL, timeout=15)
         if len(r.text) > 5000 and 'list-11--' in r.text:
             return
         logger.warning("生意社 session 已过期，重新绕过 HW_CHECK")
-        self._bypass_hw_check()
+        if not self._bypass_hw_check():
+            raise RuntimeError("生意社 HW_CHECK 绕过失败，session 不可用")
 
     def _ensure_discovered(self):
         """确保已执行品种发现（优先从缓存加载）"""

@@ -877,6 +877,7 @@ class Jin10Adapter(MonitorAdapter):
                 )
 
             except Exception as e:
+                self._idle_rounds = 0
                 finished_at = datetime.now()
                 self._state.last_error = f"金十轮询失败: {e}"
                 self._state.items_count = 0
@@ -1020,6 +1021,7 @@ class PPI100Adapter(MonitorAdapter):
                 )
 
             except Exception as e:
+                self._idle_rounds = 0
                 finished_at = datetime.now()
                 self._state.last_error = f"生意社轮询失败: {e}"
                 self._state.items_count = 0
@@ -1098,7 +1100,7 @@ class PPI100Adapter(MonitorAdapter):
     def _compute_wait(self) -> int:
         if self._idle_rounds == 0:
             return self.interval
-        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 600)
 
     @staticmethod
     def _save_item(standard_data: dict, output_path: Path) -> None:
@@ -1197,6 +1199,7 @@ class QHRBAdapter(MonitorAdapter):
                 )
 
             except Exception as e:
+                self._idle_rounds = 0
                 finished_at = datetime.now()
                 self._state.last_error = f"期货日报轮询失败: {e}"
                 self._state.items_count = 0
@@ -1210,7 +1213,7 @@ class QHRBAdapter(MonitorAdapter):
     def _compute_wait(self) -> int:
         if self._idle_rounds == 0:
             return self.interval
-        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 600)
 
     def _process_entries(self, entries, formatter, session, output_path):
         # 首次调用时从文件系统加载已有ID，后续用内存集合
