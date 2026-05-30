@@ -78,6 +78,7 @@ class QHRBCrawler:
             # 每个线程独立 session（requests.Session 非线程安全）
             local_session = requests.Session()
             local_session.headers.update(HEADERS)
+            local_session.get(BASE_URL + "/", timeout=15)  # 预热
             try:
                 entries = self._fetch_channel(ch_id, ch_name, session=local_session)
                 with lock:
