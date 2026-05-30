@@ -1133,7 +1133,7 @@ class QHRBAdapter(MonitorAdapter):
         output_path = Path(self.output_dir)
         output_path.mkdir(parents=True, exist_ok=True)
 
-        self._process_entries(initial_entries, formatter, output_path)
+        self._process_entries(initial_entries, formatter, crawler._session, output_path)
 
         while not self.should_stop():
             if not self.wait_if_paused():
@@ -1141,7 +1141,7 @@ class QHRBAdapter(MonitorAdapter):
 
             try:
                 new_entries = crawler.fetch_latest()
-                self._process_entries(new_entries, formatter, output_path)
+                self._process_entries(new_entries, formatter, crawler._session, output_path)
 
                 finished_at = datetime.now()
                 self._state.last_run = finished_at
@@ -1174,13 +1174,13 @@ class QHRBAdapter(MonitorAdapter):
             return self.interval
         return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
 
-    def _process_entries(self, entries, formatter, output_path):
+    def _process_entries(self, entries, formatter, session, output_path):
         saved_count = 0
         formatted_items = []
 
         for entry in entries:
             try:
-                detail_html = self._fetch_detail(entry["url"])
+                detail_html = self._fetch_detail(session, entry["url"])
                 if not detail_html:
                     continue
                 standard_data = formatter.format_to_standard(
@@ -1217,15 +1217,10 @@ class QHRBAdapter(MonitorAdapter):
             json.dump(standard_data, f, ensure_ascii=False, indent=2)
 
     @staticmethod
-    def _fetch_detail(url: str, timeout: int = 15) -> Optional[str]:
+    def _fetch_detail(session, url: str, timeout: int = 15) -> Optional[str]:
         for _attempt in range(3):
             try:
-                resp = requests.get(url, timeout=timeout, headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
-                    ),
-                })
+                resp = session.get(url, timeout=timeout)
                 resp.encoding = "utf-8"
                 if resp.status_code == 200:
                     return resp.text

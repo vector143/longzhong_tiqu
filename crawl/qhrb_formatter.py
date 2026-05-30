@@ -5,6 +5,7 @@
 """
 
 import hashlib
+import html as html_mod
 import re
 from typing import Dict, Any
 
@@ -48,8 +49,7 @@ class QHRBFormatter:
         if body_m:
             body_html = body_m.group(1)
             body = HTML_TAG_RE.sub(' ', body_html)
-            body = body.replace('&nbsp;', ' ').replace('&lt;', '<').replace('&gt;', '>')
-            body = body.replace('&amp;', '&').replace('&quot;', '"')
+            body = html_mod.unescape(body)
             body = WS_RE.sub(' ', body).strip()
             body = EDITOR_RE.sub('', body).strip()
             result["body"] = body
