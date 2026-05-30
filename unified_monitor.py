@@ -18,14 +18,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from monitor.manager import MonitorManager
-from monitor.adapters import WallStreetCNAdapter, InvestingAdapter, LongZhongAdapter, Jin10Adapter, PPI100Adapter
+from monitor.adapters import WallStreetCNAdapter, InvestingAdapter, LongZhongAdapter, Jin10Adapter, PPI100Adapter, QHRBAdapter
 from monitor.unified_ui import UnifiedMonitorUI
 
 
 def parse_args():
     """解析命令行参数"""
     parser = argparse.ArgumentParser(
-        description="统一监控系统 - 集成隆众/华尔街见闻/Investing.com/金十数据/生意社",
+        description="统一监控系统 - 集成隆众/华尔街见闻/Investing.com/金十数据/生意社/期货日报",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
@@ -205,6 +205,26 @@ def parse_args():
         help="禁用生意社监控",
     )
 
+    # 期货日报配置
+    parser.add_argument(
+        "--qhrb-interval",
+        type=int,
+        default=120,
+        help="期货日报轮询间隔（秒），默认 120",
+    )
+    parser.add_argument(
+        "--qhrb-channels",
+        nargs="+",
+        type=int,
+        default=[36, 27, 28, 29, 32, 30, 31, 33, 37],
+        help="期货日报频道（36=品种 27=快讯 28=业界 29=期权 32=数据 30=场外 31=境外 33=专题 37=理论）",
+    )
+    parser.add_argument(
+        "--disable-qhrb",
+        action="store_true",
+        help="禁用期货日报监控",
+    )
+
     # UI 配置
     parser.add_argument(
         "--refresh-rate",
@@ -282,6 +302,15 @@ def main():
             include_cats=tuple(args.ppi100_cats),
         )
         manager.register(ppi100_adapter)
+        enabled_count += 1
+
+    if not args.disable_qhrb:
+        print(f"✅ 期货日报: {len(args.qhrb_channels)} 个频道")
+        qhrb_adapter = QHRBAdapter(
+            interval=args.qhrb_interval,
+            channels=tuple(args.qhrb_channels),
+        )
+        manager.register(qhrb_adapter)
         enabled_count += 1
 
     if enabled_count == 0:

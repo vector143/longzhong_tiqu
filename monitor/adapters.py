@@ -1087,3 +1087,148 @@ class PPI100Adapter(MonitorAdapter):
             except Exception:
                 time.sleep(2)
         return None
+
+
+DEFAULT_QHRB_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
+
+class QHRBAdapter(MonitorAdapter):
+    """期货日报监控适配器"""
+
+    def __init__(
+        self,
+        interval: int = 120,
+        channels: tuple = (36, 27, 28, 29, 32, 30, 31, 33, 37),
+        output_dir: Optional[str] = None,
+    ):
+        super().__init__(name="期货日报")
+        self.interval = interval
+        self.channels = channels
+        self.output_dir = str(output_dir or DEFAULT_QHRB_OUTPUT_DIR)
+        self._configure_runtime_metadata(
+            mode="single-loop",
+            worker_count=1,
+        )
+        self._state.extra["interval"] = interval
+        self._state.extra["interval_unit"] = "seconds"
+        self._state.extra["channels"] = list(channels)
+        self._state.extra["output_dir"] = self.output_dir
+        self._state.extra["total_fetched"] = 0
+        self._idle_rounds = 0
+
+    def _run(self):
+        from crawl.qhrb_crawler import QHRBCrawler
+        from crawl.qhrb_formatter import QHRBFormatter
+
+        crawler = QHRBCrawler(channels=self.channels)
+        formatter = QHRBFormatter()
+
+        try:
+            initial_entries = crawler.init_baseline()
+        except Exception as e:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"期货日报初始化失败: {e}"
+            return
+
+        output_path = Path(self.output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        self._process_entries(initial_entries, formatter, output_path)
+
+        while not self.should_stop():
+            if not self.wait_if_paused():
+                break
+
+            try:
+                new_entries = crawler.fetch_latest()
+                self._process_entries(new_entries, formatter, output_path)
+
+                finished_at = datetime.now()
+                self._state.last_run = finished_at
+                self._state.last_error = None
+                self._state.extra["total_fetched"] = crawler.total_fetched
+                self._state.extra["seen_ids_count"] = crawler.seen_count
+
+                if len(new_entries) > 0:
+                    self._idle_rounds = 0
+                else:
+                    self._idle_rounds += 1
+
+                self._state.extra["next_run_at"] = (
+                    finished_at + timedelta(seconds=self._compute_wait())
+                )
+
+            except Exception as e:
+                finished_at = datetime.now()
+                self._state.last_error = f"期货日报轮询失败: {e}"
+                self._state.items_count = 0
+                self._state.extra["next_run_at"] = (
+                    finished_at + timedelta(seconds=10)
+                )
+
+            if not self.wait_interval(self._compute_wait()):
+                break
+
+    def _compute_wait(self) -> int:
+        if self._idle_rounds == 0:
+            return self.interval
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
+
+    def _process_entries(self, entries, formatter, output_path):
+        saved_count = 0
+        formatted_items = []
+
+        for entry in entries:
+            try:
+                detail_html = self._fetch_detail(entry["url"])
+                if not detail_html:
+                    continue
+                standard_data = formatter.format_to_standard(
+                    detail_html, entry["url"], entry["channel_name"]
+                )
+                self._save_item(standard_data, output_path)
+                formatted_items.append(standard_data)
+                saved_count += 1
+            except Exception as e:
+                logger.warning(f"期货日报保存单条失败: {e}")
+
+        self._state.items_count = saved_count
+        self._state.total_items += saved_count
+
+        if saved_count > 0:
+            recent = [
+                {"title": fd["title"], "time": fd["publish_time"]}
+                for fd in formatted_items[:5]
+            ]
+            self._state.extra["last_items"] = recent
+            self._state.extra["recent_items"] = recent
+
+    @staticmethod
+    def _save_item(standard_data: dict, output_path: Path) -> None:
+        article_id = standard_data.get("article_id", "unknown")
+        date_str = standard_data.get("date", "").replace("-", "")
+        if not date_str:
+            date_str = datetime.now().strftime("%Y%m%d")
+        filename = f"QHRB_{date_str}_{article_id}.json"
+        filepath = output_path / filename
+        if filepath.exists():
+            return
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(standard_data, f, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _fetch_detail(url: str, timeout: int = 15) -> Optional[str]:
+        for _attempt in range(3):
+            try:
+                resp = requests.get(url, timeout=timeout, headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+                    ),
+                })
+                resp.encoding = "utf-8"
+                if resp.status_code == 200:
+                    return resp.text
+            except Exception:
+                time.sleep(2)
+        return None
