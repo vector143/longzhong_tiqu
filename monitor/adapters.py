@@ -4,9 +4,11 @@
 
 import json
 import logging
+import re
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Optional
@@ -1029,18 +1031,45 @@ class PPI100Adapter(MonitorAdapter):
                 break
 
     def _process_entries(self, entries, formatter, session, output_path):
-        """处理条目列表：抓取详情页、格式化、保存"""
+        """处理条目列表：抓取详情页、格式化、保存（并发）"""
+        # 在HTTP请求前检查文件是否已存在（URL含日期，无需请求详情页）
+        pending = []
+        for entry in entries:
+            date_str = self._extract_date_from_url(entry["url"])
+            filename = f"PPI100_{date_str}_{entry['article_id']}.json"
+            if not (output_path / filename).exists():
+                pending.append(entry)
+
+        if not pending:
+            self._state.items_count = 0
+            return
+
         saved_count = 0
         formatted_items = []
+        headers = dict(session.headers)
 
-        for entry in entries:
+        def _process_one(entry):
+            local_session = requests.Session()
+            local_session.headers.update(headers)
             try:
-                detail_html = self._fetch_detail(session, entry["url"])
+                detail_html = self._fetch_detail(local_session, entry["url"])
                 if not detail_html:
-                    continue
-                standard_data = formatter.format_to_standard(
+                    return None
+                return formatter.format_to_standard(
                     detail_html, entry["url"], entry["variety"]
                 )
+            except Exception:
+                return None
+            finally:
+                local_session.close()
+
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            results = list(ex.map(_process_one, pending))
+
+        for standard_data in results:
+            if standard_data is None:
+                continue
+            try:
                 self._save_item(standard_data, output_path)
                 formatted_items.append(standard_data)
                 saved_count += 1
@@ -1057,6 +1086,13 @@ class PPI100Adapter(MonitorAdapter):
             ]
             self._state.extra["last_items"] = recent
             self._state.extra["recent_items"] = recent
+
+    @staticmethod
+    def _extract_date_from_url(url: str) -> str:
+        m = re.search(r'detail-(\d{8})-', url)
+        if m:
+            return m.group(1)
+        return datetime.now().strftime("%Y%m%d")
 
     def _compute_wait(self) -> int:
         if self._idle_rounds == 0:
@@ -1175,17 +1211,45 @@ class QHRBAdapter(MonitorAdapter):
         return min(self.interval * (2 ** min(self._idle_rounds, 4)), 1800)
 
     def _process_entries(self, entries, formatter, session, output_path):
+        # QHRB URL 不含日期，扫描已有文件提取 article_id 跳过
+        existing_ids = set()
+        if output_path.exists():
+            for fpath in output_path.glob("QHRB_*.json"):
+                parts = fpath.stem.split("_", 2)
+                if len(parts) == 3:
+                    existing_ids.add(parts[2])
+
+        pending = [e for e in entries if e["article_id"] not in existing_ids]
+        if not pending:
+            self._state.items_count = 0
+            return
+
         saved_count = 0
         formatted_items = []
+        headers = dict(session.headers)
 
-        for entry in entries:
+        def _process_one(entry):
+            local_session = requests.Session()
+            local_session.headers.update(headers)
             try:
-                detail_html = self._fetch_detail(session, entry["url"])
+                detail_html = self._fetch_detail(local_session, entry["url"])
                 if not detail_html:
-                    continue
-                standard_data = formatter.format_to_standard(
+                    return None
+                return formatter.format_to_standard(
                     detail_html, entry["url"], entry["channel_name"]
                 )
+            except Exception:
+                return None
+            finally:
+                local_session.close()
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            results = list(ex.map(_process_one, pending))
+
+        for standard_data in results:
+            if standard_data is None:
+                continue
+            try:
                 self._save_item(standard_data, output_path)
                 formatted_items.append(standard_data)
                 saved_count += 1
