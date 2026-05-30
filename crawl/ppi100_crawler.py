@@ -4,11 +4,14 @@
 从 100ppi.com 品种列表页发现全品种新闻，支持动态品种发现和ID去重
 """
 
+import json
 import logging
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
 import requests
@@ -30,6 +33,9 @@ DEFAULT_COOKIES = {"HW_CHECK": "1", "HW_CHECK_BROWSER_FLAG": "1"}
 
 DEFAULT_INCLUDE_CATS = (11, 12, 13, 14, 15, 16, 18)
 DEFAULT_MAX_WORKERS = 10
+
+VARIETY_CACHE_FILE = Path(__file__).resolve().parent.parent / ".cache" / "ppi100_varieties.json"
+VARIETY_CACHE_TTL = 7  # 天
 
 # cat 14 (化工) 中有期货对应的品种名
 FUTURES_CHEMICALS = frozenset({
@@ -103,11 +109,51 @@ class PPI100Crawler:
         self._bypass_hw_check()
 
     def _ensure_discovered(self):
-        """确保已执行品种发现"""
+        """确保已执行品种发现（优先从缓存加载）"""
         if self._discovered:
+            return
+        if self._load_varieties_from_cache():
+            self._discovered = True
             return
         self._discover_varieties()
         self._discovered = True
+        if self._varieties:
+            self._save_varieties_to_cache()
+
+    def _load_varieties_from_cache(self) -> bool:
+        try:
+            with open(VARIETY_CACHE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            cached_at = datetime.fromisoformat(data.get("cached_at", ""))
+            if datetime.now() - cached_at > timedelta(days=VARIETY_CACHE_TTL):
+                return False
+            varieties = data.get("varieties", {})
+            self._varieties = {
+                int(cat_id): {int(prod_id): name for prod_id, name in subs.items()}
+                for cat_id, subs in varieties.items()
+            }
+            total = sum(len(v) for v in self._varieties.values())
+            logger.info("从缓存加载 %d 个品种 (%d 个分类)", total, len(self._varieties))
+            return True
+        except Exception:
+            return False
+
+    def _save_varieties_to_cache(self):
+        try:
+            VARIETY_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            data = {
+                "version": 1,
+                "cached_at": datetime.now().isoformat(),
+                "varieties": {
+                    str(cat_id): {str(prod_id): name for prod_id, name in subs.items()}
+                    for cat_id, subs in self._varieties.items()
+                },
+            }
+            with open(VARIETY_CACHE_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            logger.info("品种缓存已保存到 %s", VARIETY_CACHE_FILE)
+        except Exception as e:
+            logger.warning("保存品种缓存失败: %s", e)
 
     def _discover_varieties(self):
         """从 list-1.html 动态发现所有品种"""

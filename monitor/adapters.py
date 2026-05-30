@@ -812,7 +812,7 @@ class Jin10Adapter(MonitorAdapter):
 
     def __init__(
         self,
-        interval: int = 60,
+        interval: int = 300,
         include_channels: tuple = (1, 2, 3, 5),
         output_dir: Optional[str] = None,
     ):

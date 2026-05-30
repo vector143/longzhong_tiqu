@@ -6,7 +6,9 @@
 
 import logging
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional, Set, Tuple
 
 import requests
@@ -67,20 +69,33 @@ class QHRBCrawler:
         return entries
 
     def _fetch_all_channels(self) -> List[Dict]:
-        """遍历所有频道"""
+        """并发遍历所有频道"""
         all_entries: List[Dict] = []
-        for ch_id in self.channels:
+        lock = threading.Lock()
+
+        def _fetch_one(ch_id):
             ch_name = self.CHANNEL_MAP.get(ch_id, str(ch_id))
+            # 每个线程独立 session（requests.Session 非线程安全）
+            local_session = requests.Session()
+            local_session.headers.update(HEADERS)
             try:
-                entries = self._fetch_channel(ch_id, ch_name)
-                all_entries.extend(entries)
+                entries = self._fetch_channel(ch_id, ch_name, session=local_session)
+                with lock:
+                    all_entries.extend(entries)
             except Exception as e:
                 logger.warning("期货日报频道[%d] %s 抓取失败: %s", ch_id, ch_name, e)
-            time.sleep(self.delay)
+            finally:
+                local_session.close()
+
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            list(ex.map(_fetch_one, self.channels))
+
+        time.sleep(self.delay)
         return all_entries
 
-    def _fetch_channel(self, ch_id: int, ch_name: str) -> List[Dict]:
+    def _fetch_channel(self, ch_id: int, ch_name: str, session=None) -> List[Dict]:
         """抓取单个频道的列表页"""
+        sess = session or self._session
         new_entries = []
 
         for page in range(1, self.pages_per_channel + 1):
@@ -89,7 +104,7 @@ class QHRBCrawler:
                 url += f"?page={page}"
 
             try:
-                r = self._session.get(url, timeout=15)
+                r = sess.get(url, timeout=15)
                 if r.status_code != 200:
                     continue
             except Exception:

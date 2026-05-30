@@ -169,8 +169,8 @@ def parse_args():
     parser.add_argument(
         "--jin10-interval",
         type=int,
-        default=60,
-        help="金十数据轮询间隔（秒），默认 60",
+        default=300,
+        help="金十数据轮询间隔（秒），默认 300",
     )
     parser.add_argument(
         "--jin10-channels",
