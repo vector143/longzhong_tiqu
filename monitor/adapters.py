@@ -1139,11 +1139,13 @@ class QHRBAdapter(MonitorAdapter):
         interval: int = 120,
         channels: tuple = (36, 27, 28, 29, 32, 30, 31, 33, 37),
         output_dir: Optional[str] = None,
+        proxy: Optional[str] = None,
     ):
         super().__init__(name="期货日报")
         self.interval = interval
         self.channels = channels
         self.output_dir = str(output_dir or DEFAULT_QHRB_OUTPUT_DIR)
+        self.proxy = proxy
         self._configure_runtime_metadata(
             mode="single-loop",
             worker_count=1,
@@ -1160,7 +1162,7 @@ class QHRBAdapter(MonitorAdapter):
         from crawl.qhrb_crawler import QHRBCrawler
         from crawl.qhrb_formatter import QHRBFormatter
 
-        crawler = QHRBCrawler(channels=self.channels)
+        crawler = QHRBCrawler(channels=self.channels, proxy=self.proxy)
         formatter = QHRBFormatter()
 
         try:

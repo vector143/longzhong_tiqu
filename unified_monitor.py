@@ -220,6 +220,12 @@ def parse_args():
         help="期货日报频道（36=品种 27=快讯 28=业界 29=期权 32=数据 30=场外 31=境外 33=专题 37=理论）",
     )
     parser.add_argument(
+        "--qhrb-proxy",
+        type=str,
+        default=None,
+        help="期货日报代理地址，如 http://127.0.0.1:7897",
+    )
+    parser.add_argument(
         "--disable-qhrb",
         action="store_true",
         help="禁用期货日报监控",
@@ -309,6 +315,7 @@ def main():
         qhrb_adapter = QHRBAdapter(
             interval=args.qhrb_interval,
             channels=tuple(args.qhrb_channels),
+            proxy=args.qhrb_proxy,
         )
         manager.register(qhrb_adapter)
         enabled_count += 1

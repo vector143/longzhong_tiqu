@@ -41,13 +41,17 @@ class QHRBCrawler:
         channels: Tuple[int, ...] = DEFAULT_CHANNELS,
         pages_per_channel: int = 1,
         delay: float = 5.0,
+        proxy: str = None,
     ):
         self.channels = channels
         self.pages_per_channel = pages_per_channel
         self.delay = delay
+        self.proxy = proxy
         self._seen_ids: Set[str] = set()
         self._session = requests.Session()
         self._session.headers.update(HEADERS)
+        if proxy:
+            self._session.proxies = {"http": proxy, "https": proxy}
         self.total_fetched: int = 0
 
     def _ensure_session_warm(self):
@@ -78,6 +82,8 @@ class QHRBCrawler:
             # 每个线程独立 session（requests.Session 非线程安全）
             local_session = requests.Session()
             local_session.headers.update(HEADERS)
+            if self.proxy:
+                local_session.proxies = {"http": self.proxy, "https": self.proxy}
             local_session.get(BASE_URL + "/", timeout=15)  # 预热
             try:
                 entries = self._fetch_channel(ch_id, ch_name, session=local_session)
