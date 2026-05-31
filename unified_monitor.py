@@ -65,7 +65,7 @@ def parse_args():
     parser.add_argument(
         "--lz-keywords",
         type=str,
-        default="原油,甲醇,PTA,乙二醇,铜,白银,橡胶,天然橡胶",
+        default="原油,甲醇,PTA,乙二醇,PP,短纤,LLDPE,PE,对二甲苯,尿素,干胶",
         help="隆众资讯关键词（逗号分隔）",
     )
     parser.add_argument(
