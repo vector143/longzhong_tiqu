@@ -15,6 +15,11 @@ from typing import Optional, Dict, Any, List, Tuple
 
 import requests
 
+try:
+    import cloudscraper as _cloudscraper_mod
+except ImportError:
+    _cloudscraper_mod = None
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 HTML_TAG_RE = re.compile(r'<[^>]+>')
@@ -24,14 +29,13 @@ HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/125.0.0.0 Safari/537.36"
+        "Chrome/131.0.0.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Cache-Control": "no-cache",
     "Referer": "https://www.100ppi.com/",
 }
-
-COOKIES = {"HW_CHECK": "1", "HW_CHECK_BROWSER_FLAG": "1"}
 
 # (品种, 搜索关键词, 标题匹配词列表)
 COMMODITIES = [
@@ -44,9 +48,11 @@ COMMODITIES = [
 
 AUTO_GENERATED_KW = ["均差", "均线", "基准价", "商品报价动态"]
 
-session = requests.Session()
+if _cloudscraper_mod is not None:
+    session = _cloudscraper_mod.create_scraper()
+else:
+    session = requests.Session()
 session.headers.update(HEADERS)
-session.cookies.update(COOKIES)
 
 
 def fetch_html(url: str, timeout: int = 15) -> Optional[str]:

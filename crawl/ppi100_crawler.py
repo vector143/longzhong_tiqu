@@ -16,6 +16,11 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import requests
 
+try:
+    import cloudscraper as _cloudscraper_mod
+except ImportError:
+    _cloudscraper_mod = None
+
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.100ppi.com"
@@ -23,13 +28,13 @@ LIST_URL = "https://www.100ppi.com/news/list-1.html"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Cache-Control": "no-cache",
     "Referer": "https://www.100ppi.com/",
 }
-DEFAULT_COOKIES = {"HW_CHECK": "1", "HW_CHECK_BROWSER_FLAG": "1"}
 
 DEFAULT_INCLUDE_CATS = (11, 12, 13, 14, 15, 16, 18)
 DEFAULT_MAX_WORKERS = 10
@@ -80,24 +85,51 @@ class PPI100Crawler:
         self.total_fetched: int = 0
         self._lock = threading.Lock()
 
-        self._session = requests.Session()
+        if _cloudscraper_mod is not None:
+            self._session = _cloudscraper_mod.create_scraper()
+        else:
+            self._session = requests.Session()
         self._session.headers.update(HEADERS)
-        self._session.cookies.update(DEFAULT_COOKIES)
 
     def _bypass_hw_check(self) -> bool:
-        """绕过 HW_CHECK 反爬"""
+        """绕过 HW_CHECK 反爬
+
+        策略:
+        1. 先访问首页建立 session 指纹
+        2. 如果被拦截（636字节JS挑战），提取hex设置cookie后重试
+        3. cloudscraper 模式下此方法几乎不需要，但作为安全网保留
+        """
+        # 先访问首页，模拟正常浏览器行为
+        try:
+            r = self._session.get(BASE_URL + "/", timeout=15)
+            if len(r.text) > 5000:
+                r = self._session.get(LIST_URL, timeout=15)
+                if len(r.text) > 5000 and 'list-11--' in r.text:
+                    return True
+        except Exception:
+            pass
+
         r = self._session.get(LIST_URL, timeout=15)
         if len(r.text) > 5000 and 'list-11--' in r.text:
             return True
 
         m = JS_CHALLENGE_RE.search(r.text)
         if m:
+            hex_val = m.group(1)
+            logger.info("检测到 HW_CHECK 挑战，hex=%s，设置cookie后重试", hex_val)
             self._session.cookies.set(
-                'HW_CHECK', m.group(1), domain='.100ppi.com', path='/')
+                'HW_CHECK', hex_val, domain='.100ppi.com', path='/')
             time.sleep(1.5)
             r = self._session.get(LIST_URL, timeout=15)
-            return len(r.text) > 5000
+            ok = len(r.text) > 5000
+            if ok:
+                logger.info("HW_CHECK 绕过成功")
+            else:
+                logger.warning("HW_CHECK 绕过失败，响应长度=%d", len(r.text))
+            return ok
 
+        logger.warning("未识别的拦截页面，长度=%d，前200字符: %s",
+                       len(r.text), r.text[:200])
         return False
 
     def _ensure_session_valid(self):

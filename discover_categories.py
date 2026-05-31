@@ -4,32 +4,65 @@ import requests, re, time, json, sys
 from bs4 import BeautifulSoup
 from collections import defaultdict
 
-session = requests.Session()
+try:
+    import cloudscraper as _cloudscraper_mod
+except ImportError:
+    _cloudscraper_mod = None
+
+if _cloudscraper_mod is not None:
+    session = _cloudscraper_mod.create_scraper()
+else:
+    session = requests.Session()
 session.headers.update({
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-    'Accept-Language': 'zh-CN,zh;q=0.9',
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'Cache-Control': 'no-cache',
+    'Referer': 'https://www.100ppi.com/',
 })
 
 USER_PRODUCTS = {'PP', '短纤', 'LLDPE', '对二甲苯', '尿素', '干胶', '原油', '甲醇', 'PTA',
                  'PTA', '乙二醇', '铜', '白银', '橡胶', '天然橡胶'}
 
 def bypass(session, max_retries=5):
-    """绕过 HW_CHECK JS 挑战"""
+    """绕过 HW_CHECK JS 挑战
+
+    策略:
+    1. 先访问首页建立浏览器指纹
+    2. 若被拦截（636字节JS挑战），提取hex设置cookie重试
+    3. cloudscraper 模式下通常无需此步骤
+    """
+    # 先访问首页建立正常浏览器行为痕迹
+    try:
+        r = session.get('https://www.100ppi.com/', timeout=15)
+        if len(r.text) > 5000:
+            # 首页正常，尝试列表页
+            r = session.get('https://www.100ppi.com/news/list-1.html', timeout=15)
+            if len(r.text) > 5000 and 'list-' in r.text[:2000]:
+                print("[HW_CHECK] 无需绕过，页面正常加载")
+                return True
+    except Exception as e:
+        print(f"[HW_CHECK] 首页访问失败: {e}")
+
     for attempt in range(max_retries):
         try:
             r = session.get('https://www.100ppi.com/news/list-1.html', timeout=15)
+            if len(r.text) > 5000 and 'list-' in r.text:
+                print("[HW_CHECK] 无需绕过，页面正常加载")
+                return True
+
             m = re.search(r'var _0x2 = "([a-f0-9]+)"', r.text)
             if m:
                 session.cookies.set('HW_CHECK', m.group(1), domain='.100ppi.com', path='/')
                 time.sleep(1.5)
-                print(f"[HW_CHECK] 绕过成功 (尝试 {attempt+1})")
-                return True
-            else:
-                # 可能已经绕过或页面正常
-                if 'list-' in r.text[:2000]:
-                    print("[HW_CHECK] 无需绕过，页面正常加载")
+                r = session.get('https://www.100ppi.com/news/list-1.html', timeout=15)
+                if len(r.text) > 5000:
+                    print(f"[HW_CHECK] 绕过成功 (尝试 {attempt+1})")
                     return True
-                time.sleep(2)
+                print(f"[HW_CHECK] cookie设置后仍被拦截，响应长度={len(r.text)}")
+            else:
+                print(f"[HW_CHECK] 未识别的拦截页面，长度={len(r.text)}，前200字符: {r.text[:200]}")
+            time.sleep(2)
         except Exception as e:
             print(f"[HW_CHECK] 尝试 {attempt+1} 失败: {e}")
             time.sleep(2)
