@@ -107,13 +107,35 @@ class OilChemCookiesManager:
             print("🔍 验证cookies有效性...")
             response = self.session.get(test_url, timeout=10)
             response.encoding = "utf-8"
+            final_url = response.url.lower()
+            text = response.text
 
-            if "立即登录" in response.text:
+            if response.status_code >= 400:
+                print(f"❌ Cookies验证失败：HTTP {response.status_code}")
+                return False
+
+            if "passport.oilchem.net" in final_url or "member/login" in final_url:
+                print("❌ Cookies已失效：请求被重定向到登录页")
+                return False
+
+            if any(marker in text for marker in ("立即登录", "请登录", "会员登录")):
                 print("❌ Cookies已失效：检测到'立即登录'提示")
                 return False
-            else:
-                print("✅ Cookies有效：可正常访问全文")
-                return True
+
+            block_markers = (
+                "您的请求可能存在威胁",
+                "已被拦截",
+                "EventID",
+                "验证码",
+                "Access Denied",
+                "Forbidden",
+            )
+            if any(marker in text for marker in block_markers):
+                print("❌ Cookies验证失败：访问被拦截，请先用浏览器正常登录并解除风控")
+                return False
+
+            print("✅ Cookies有效：可正常访问全文")
+            return True
 
         except Exception as e:
             print(f"❌ 验证会话时出错: {e}")

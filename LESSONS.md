@@ -31,3 +31,4 @@
 - Investing 稳定判重键要优先用原始列表态字段（`id/url`）；不要混用 formatter 生成的 `article_id`（尤其 URL hash 回填场景），否则列表态与正文态会出现判重不一致。
 - 多关键词并发下如果要放开整轮 crawl 的 `request_gate`，必须同时隔离每个 scheduler 的 `OilChemCookiesManager`/Session；否则共享 Session 线程安全风险会被放大。
 - [unified_monitor.py](/home/yztrade/PycharmProjects/longzhong_tiqu/unified_monitor.py) 这类统一入口如果要求某些源默认不爬取，应采用显式 `--enable-*` 开关并保留旧 `--disable-*` 兼容，同时用入口测试锁定默认注册源列表，避免文档或启动脚本把隆众/生意社误写成默认启用。
+- [clients/cookies.py](/home/yztrade/PycharmProjects/longzhong_tiqu/clients/cookies.py) 的隆众 Cookie 验证不能只看“立即登录”；风控拦截页、passport 登录跳转和 HTTP 4xx 都必须判为无效，否则预检会误报“可正常访问全文”。
