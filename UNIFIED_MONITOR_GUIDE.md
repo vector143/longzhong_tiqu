@@ -2,28 +2,37 @@
 
 ## 概述
 
-统一监控系统集成了三个独立的监控源，提供美观的 Rich 终端界面实时展示所有监控状态。
+统一监控系统集成多个监控源，提供 Rich 终端界面实时展示所有监控状态。
 
 ### 集成的监控源
 
-1. **隆众资讯监控** - 基于关键词搜索的资讯监控
-2. **华尔街见闻监控** - 多频道商品快讯监控
-3. **Investing.com 监控** - 国际财经新闻监控
+1. **华尔街见闻监控** - 多频道商品快讯监控
+2. **Investing.com 监控** - 国际财经新闻监控
+3. **金十数据监控** - 金十快讯监控
+4. **期货日报监控** - 期货日报资讯监控
+5. **隆众资讯监控** - 基于关键词搜索的资讯监控，默认禁用
+6. **生意社监控** - 生意社商品数据监控，默认禁用
 
 ## 快速开始
 
 ### 基本使用
 
 ```bash
-# 使用默认配置启动所有监控
+# 使用默认配置启动核心监控源
 python unified_monitor.py
+```
+
+默认参数等价于：
+
+```bash
+python unified_monitor.py --wsj-interval 30 --inv-interval 30 --inv-proxy http://127.0.0.1:7897 --lz-interval 1
 ```
 
 ### 自定义配置
 
 ```bash
-# 自定义隆众关键词
-python unified_monitor.py --lz-keywords "原油,甲醇,PTA,乙二醇"
+# 启用隆众并自定义关键词
+python unified_monitor.py --enable-lz --lz-keywords "原油,甲醇,PTA,乙二醇"
 
 # 自定义华尔街见闻频道
 python unified_monitor.py --wsj-channels commodity-channel oil-channel
@@ -32,17 +41,20 @@ python unified_monitor.py --wsj-channels commodity-channel oil-channel
 python unified_monitor.py --inv-proxy http://127.0.0.1:7897
 
 # 自定义轮询间隔
-python unified_monitor.py --lz-interval 60 --wsj-interval 30 --inv-interval 300
+python unified_monitor.py --enable-lz --lz-interval 1 --wsj-interval 30 --inv-interval 30
 ```
 
-### 禁用特定监控源
+### 启用或禁用特定监控源
 
 ```bash
-# 只启动华尔街见闻和 Investing
-python unified_monitor.py --disable-lz
+# 启用隆众资讯
+python unified_monitor.py --enable-lz
+
+# 启用生意社
+python unified_monitor.py --enable-ppi100
 
 # 只启动隆众资讯
-python unified_monitor.py --disable-wsj --disable-inv
+python unified_monitor.py --enable-lz --disable-wsj --disable-inv --disable-jin10 --disable-qhrb
 ```
 
 ## 命令行参数
@@ -50,8 +62,9 @@ python unified_monitor.py --disable-wsj --disable-inv
 ### 隆众资讯配置
 
 - `--lz-keywords`: 关键词列表（逗号分隔），默认: "原油,甲醇,PTA,乙二醇,铜,白银,橡胶,天然橡胶"
-- `--lz-interval`: 轮询间隔（分钟），默认: 30
-- `--disable-lz`: 禁用隆众资讯监控
+- `--lz-interval`: 轮询间隔（分钟），默认: 1
+- `--enable-lz`: 启用隆众资讯监控，默认禁用
+- `--disable-lz`: 禁用隆众资讯监控，兼容旧参数
 
 ### 华尔街见闻配置
 
@@ -69,7 +82,7 @@ python unified_monitor.py --disable-wsj --disable-inv
 
 ### UI 配置
 
-- `--refresh-rate`: UI 刷新间隔（秒），默认: 0.2（5 FPS）
+- `--refresh-rate`: UI 刷新间隔（秒），默认: 0.5（2 FPS）
 
 ## Rich 界面说明
 
@@ -80,7 +93,7 @@ python unified_monitor.py --disable-wsj --disable-inv
 │ 🎯 统一监控系统 | 运行时间 | 监控源 | 运行中 | 总采集   │  ← 头部
 ├─────────────────────────────────────────────────────────┤
 │ ┌─────────────┐ ┌─────────────┐ ┌─────────────┐       │
-│ │ 隆众资讯    │ │ 华尔街见闻  │ │ Investing   │       │  ← 监控面板
+│ │ 华尔街见闻  │ │ Investing   │ │ 金十数据    │       │  ← 监控面板
 │ │ 状态: 🟢    │ │ 状态: 🟢    │ │ 状态: 🟢    │       │
 │ │ 运行时间    │ │ 运行时间    │ │ 运行时间    │       │
 │ │ 本轮采集    │ │ 本轮采集    │ │ 本轮采集    │       │
@@ -117,9 +130,12 @@ unified_monitor.py (入口)
 MonitorManager (管理器)
     ↓
 MonitorAdapter (适配器基类)
-    ├── LongZhongAdapter (隆众适配器)
     ├── WallStreetCNAdapter (华尔街见闻适配器)
-    └── InvestingAdapter (Investing 适配器)
+    ├── InvestingAdapter (Investing 适配器)
+    ├── Jin10Adapter (金十适配器)
+    ├── QHRBAdapter (期货日报适配器)
+    ├── LongZhongAdapter (隆众适配器，默认禁用)
+    └── PPI100Adapter (生意社适配器，默认禁用)
     ↓
 UnifiedMonitorUI (Rich 界面)
 ```
@@ -138,19 +154,22 @@ UnifiedMonitorUI (Rich 界面)
 
 3. **UnifiedMonitorUI** (`monitor/unified_ui.py`)
    - Rich 界面展示
-   - 实时刷新（默认 5 FPS）
+   - 实时刷新（默认 2 FPS）
    - 动态布局适配
 
 4. **具体适配器** (`monitor/adapters.py`)
-   - `LongZhongAdapter`: 封装隆众监控
    - `WallStreetCNAdapter`: 封装华尔街见闻监控
    - `InvestingAdapter`: 封装 Investing 监控
+   - `Jin10Adapter`: 封装金十数据监控
+   - `QHRBAdapter`: 封装期货日报监控
+   - `LongZhongAdapter`: 封装隆众监控，默认禁用
+   - `PPI100Adapter`: 封装生意社监控，默认禁用
 
 ## 性能优化
 
 ### UI 刷新控制
 
-- 默认刷新率: 5 FPS (0.2 秒)
+- 默认刷新率: 2 FPS (0.5 秒)
 - 可通过 `--refresh-rate` 调整
 - 建议范围: 4-10 FPS
 
@@ -218,7 +237,7 @@ class NewMonitorAdapter(MonitorAdapter):
 
 ## 注意事项
 
-1. 隆众资讯监控需要有效的 Cookie 配置
+1. 隆众资讯默认不启用；使用 `--enable-lz` 时需要有效的 Cookie 配置
 2. Investing.com 监控建议使用代理
 3. 建议在 tmux/screen 中运行以保持后台运行
 4. 监控数据保存在 `output/report/cleaned` 目录
@@ -237,8 +256,9 @@ python -m crawl.multi_commodity_monitor --interval 30
 # 原命令 3: Investing
 python crawl/investing_monitor.py --monitor --interval 30 --proxy http://127.0.0.1:7897
 
-# 统一命令（等效）
+# 统一命令（默认不启用隆众；如需等效隆众命令要加 --enable-lz）
 python unified_monitor.py \
+  --enable-lz \
   --lz-keywords "原油,甲醇" \
   --wsj-interval 30 \
   --inv-interval 30 \

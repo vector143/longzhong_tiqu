@@ -18,7 +18,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 
 from monitor.manager import MonitorManager
-from monitor.adapters import WallStreetCNAdapter, InvestingAdapter, LongZhongAdapter, Jin10Adapter, PPI100Adapter, QHRBAdapter
+from monitor.adapters import (
+    WallStreetCNAdapter,
+    InvestingAdapter,
+    LongZhongAdapter,
+    Jin10Adapter,
+    PPI100Adapter,
+    QHRBAdapter,
+)
 from monitor.unified_ui import UnifiedMonitorUI
 
 
@@ -29,11 +36,11 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
-  # 启动所有监控（使用默认配置）
+  # 启动默认监控（默认不启用隆众和生意社）
   python unified_monitor.py
 
-  # 自定义隆众关键词
-  python unified_monitor.py --lz-keywords "原油,甲醇,PTA"
+  # 启用隆众并自定义关键词
+  python unified_monitor.py --enable-lz --lz-keywords "原油,甲醇,PTA"
 
   # 自定义华尔街见闻频道（默认6个：全球/大宗商品/原油/黄金）
   python unified_monitor.py --wsj-channels commodity-channel oil-channel
@@ -50,14 +57,14 @@ def parse_args():
   # 自定义金十数据轮询间隔和频道
   python unified_monitor.py --jin10-interval 30 --jin10-channels 1 2 5
 
-  # 禁用某个监控源
-  python unified_monitor.py --disable-lz --disable-wsj
+  # 启用生意社
+  python unified_monitor.py --enable-ppi100
 
   # 只跑金十数据
-  python unified_monitor.py --disable-lz --disable-wsj --disable-inv
+  python unified_monitor.py --disable-wsj --disable-inv --disable-qhrb
 
   # 自定义轮询间隔
-  python unified_monitor.py --lz-interval 60 --wsj-interval 30 --inv-interval 300 --jin10-interval 45
+  python unified_monitor.py --enable-lz --lz-interval 1 --wsj-interval 30 --inv-interval 30 --jin10-interval 45
         """,
     )
 
@@ -71,13 +78,18 @@ def parse_args():
     parser.add_argument(
         "--lz-interval",
         type=int,
-        default=30,
+        default=1,
         help="隆众资讯轮询间隔（分钟）",
+    )
+    parser.add_argument(
+        "--enable-lz",
+        action="store_true",
+        help="启用隆众资讯监控（默认禁用）",
     )
     parser.add_argument(
         "--disable-lz",
         action="store_true",
-        help="禁用隆众资讯监控",
+        help="禁用隆众资讯监控（兼容旧参数）",
     )
 
     # 华尔街见闻配置
@@ -200,9 +212,14 @@ def parse_args():
         help="生意社主分类（11=能源 12=有色 13=钢铁 14=化工 15=橡塑 16=纺织 18=农副）",
     )
     parser.add_argument(
+        "--enable-ppi100",
+        action="store_true",
+        help="启用生意社监控（默认禁用）",
+    )
+    parser.add_argument(
         "--disable-ppi100",
         action="store_true",
-        help="禁用生意社监控",
+        help="禁用生意社监控（兼容旧参数）",
     )
 
     # 期货日报配置
@@ -256,7 +273,7 @@ def main():
     # 注册监控适配器
     enabled_count = 0
 
-    if not args.disable_lz:
+    if args.enable_lz and not args.disable_lz:
         print(f"✅ 隆众资讯: {args.lz_keywords}")
         keywords = [k.strip() for k in args.lz_keywords.split(",")]
         lz_adapter = LongZhongAdapter(
@@ -301,7 +318,7 @@ def main():
         manager.register(jin10_adapter)
         enabled_count += 1
 
-    if not args.disable_ppi100:
+    if args.enable_ppi100 and not args.disable_ppi100:
         print(f"✅ 生意社: {len(args.ppi100_cats)} 个分类")
         ppi100_adapter = PPI100Adapter(
             interval=args.ppi100_interval,

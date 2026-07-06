@@ -1,14 +1,21 @@
 # 统一监控系统 - 配置对比
 
-## 命令等价性
+## 默认命令配置
 
-运行 `python unified_monitor.py` 等价于同时运行以下三个命令：
+运行 `python unified_monitor.py` 默认启动华尔街见闻、Investing.com、金十数据、期货日报；默认不启动隆众资讯和生意社。
+
+默认值等价于：
+
+```bash
+python unified_monitor.py --wsj-interval 30 --inv-interval 30 --inv-proxy http://127.0.0.1:7897 --lz-interval 1
+```
 
 ### 1. 隆众资讯监控
 ```bash
-python -m monitor.runner \
-  --keywords "原油,甲醇,PTA,乙二醇,铜,白银,橡胶,天然橡胶" \
-  --no-history
+python unified_monitor.py \
+  --enable-lz \
+  --lz-keywords "原油,甲醇,PTA,乙二醇,铜,白银,橡胶,天然橡胶" \
+  --lz-interval 1
 ```
 
 ### 2. 华尔街见闻监控
@@ -29,16 +36,18 @@ python crawl/investing_monitor.py \
 | 监控源 | 原命令参数 | unified_monitor.py 默认值 | 说明 |
 |--------|-----------|--------------------------|------|
 | **隆众资讯** | | | |
+| 启用状态 | 需手动启动 | 默认禁用，使用 `--enable-lz` 启用 | ✅ 默认不爬取 |
 | 关键词 | `--keywords "原油,甲醇,PTA,乙二醇,铜,白银,橡胶,天然橡胶"` | `--lz-keywords "原油,甲醇,PTA,乙二醇,铜,白银,橡胶,天然橡胶"` | ✅ 完全一致 |
-| 轮询间隔 | 默认 30 分钟 | `--lz-interval 30` (分钟) | ✅ 完全一致 |
+| 轮询间隔 | 可配置 | `--lz-interval 1` (分钟) | ✅ 当前默认配置 |
 | 历史爬取 | `--no-history` | 默认 `no_history=True` | ✅ 跳过历史爬取 |
 | **华尔街见闻** | | | |
-| 频道列表 | 默认 5 个商品频道 | `--wsj-channels commodity-channel oil-channel gold-channel gold-forex-channel goldc-channel` | ✅ 完全一致 |
+| 频道列表 | 默认 6 个频道 | `--wsj-channels global-channel commodity-channel oil-channel gold-channel gold-forex-channel goldc-channel` | ✅ 当前默认配置 |
 | 轮询间隔 | `--interval 30` (秒) | `--wsj-interval 30` (秒) | ✅ 完全一致 |
 | **Investing.com** | | | |
-| 频道列表 | 默认 3 个频道 | `--inv-channels commodities economic-indicators economy` | ✅ 完全一致 |
+| 频道列表 | 默认 4 个频道 | `--inv-channels commodities economic-indicators economy latest` | ✅ 当前默认配置 |
 | 轮询间隔 | `--interval 30` (秒) | `--inv-interval 30` (秒) | ✅ 完全一致 |
 | 代理地址 | `--proxy http://127.0.0.1:7897` | `--inv-proxy http://127.0.0.1:7897` | ✅ 完全一致 |
+| **生意社** | 需手动启动 | 默认禁用，使用 `--enable-ppi100` 启用 | ✅ 默认不爬取 |
 
 ## 快速启动
 
@@ -62,8 +71,8 @@ python -m unified_monitor
 如果需要修改某些参数，可以覆盖默认值：
 
 ```bash
-# 修改隆众关键词
-python unified_monitor.py --lz-keywords "原油,甲醇"
+# 启用隆众并修改关键词
+python unified_monitor.py --enable-lz --lz-keywords "原油,甲醇"
 
 # 修改华尔街见闻频道
 python unified_monitor.py --wsj-channels commodity-channel oil-channel
@@ -72,10 +81,10 @@ python unified_monitor.py --wsj-channels commodity-channel oil-channel
 python unified_monitor.py --inv-proxy http://127.0.0.1:8888
 
 # 修改轮询间隔
-python unified_monitor.py --lz-interval 60 --wsj-interval 60 --inv-interval 60
+python unified_monitor.py --enable-lz --lz-interval 1 --wsj-interval 60 --inv-interval 60
 
-# 禁用某个监控源
-python unified_monitor.py --disable-lz  # 只运行华尔街见闻和 Investing
+# 启用生意社
+python unified_monitor.py --enable-ppi100
 ```
 
 ## 输出目录
@@ -94,10 +103,10 @@ output/report/cleaned/
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ 🎯 统一监控系统 | 运行时间: 00:15:30 | 监控源: 3 | 运行中: 3 | 总采集: 45 │
+│ 🎯 统一监控系统 | 运行时间: 00:15:30 | 监控源: 4 | 运行中: 4 | 总采集: 45 │
 ├──────────────────────────────────────────────────────────────────────────┤
 │ ┌──────────────────┐ ┌──────────────────┐ ┌──────────────────┐         │
-│ │ 隆众资讯         │ │ 华尔街见闻       │ │ Investing.com    │         │
+│ │ 华尔街见闻       │ │ Investing.com    │ │ 金十数据         │ │ 期货日报 │
 │ │ 状态: 🟢 running │ │ 状态: 🟢 running │ │ 状态: 🟢 running │         │
 │ │ 运行时间: 00:15:30│ │ 运行时间: 00:15:30│ │ 运行时间: 00:15:30│         │
 │ │ 本轮采集: 5      │ │ 本轮采集: 8      │ │ 本轮采集: 3      │         │
@@ -139,7 +148,7 @@ output/report/cleaned/
    curl -x http://127.0.0.1:7897 https://www.investing.com
    ```
 
-3. **Cookie 配置**: 隆众资讯监控需要有效的 Cookie 文件
+3. **Cookie 配置**: 隆众资讯默认不启用；使用 `--enable-lz` 时需要有效的 Cookie 文件
 
 4. **后台运行**: 建议在 tmux 或 screen 中运行
    ```bash
