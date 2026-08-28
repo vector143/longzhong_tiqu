@@ -15,13 +15,12 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from clients import AsyncMemoryQiniuUploader, OilChemCookiesManager
 from config import get_settings
 from convert import AsyncFormatConverter
 from core import UniversalNamingSystem
-from crawl.pipeline import extract_from_keyword_async_multithread
 from monitor.keyboard import KeyboardListener
 from monitor.scheduler import CrawlScheduler, MultiCrawlScheduler
 from monitor.state import MonitorState
@@ -32,6 +31,9 @@ from monitor.utils import (
     TokenBucketRateLimiter,
     check_disk_space,
 )
+
+if TYPE_CHECKING:
+    from convert.cleaned_converter import CleanedConverter
 
 
 def _positive_int(value: str) -> int:
@@ -249,6 +251,7 @@ def _run_history_crawl(
     hours_back: Optional[int],
     pages_to_crawl: Optional[int],
     settings,
+    cleaned_converter: Optional["CleanedConverter"] = None,
 ) -> None:
     """执行历史爬取"""
     # 0 值视为未指定
@@ -293,6 +296,8 @@ def _run_history_crawl(
     for keyword in keywords:
         print(f"\n🔎 正在爬取关键词: {keyword}")
         print("-" * 40)
+        from crawl.pipeline import extract_from_keyword_async_multithread
+
         extract_from_keyword_async_multithread(
             keyword=keyword,
             pages_to_crawl=pages_to_crawl,
@@ -304,6 +309,7 @@ def _run_history_crawl(
             upload_to_qiniu=upload_to_qiniu,
             max_crawl_workers=settings.crawler.max_crawl_workers,
             max_upload_workers=settings.crawler.max_upload_workers,
+            cleaned_converter=cleaned_converter,
         )
 
     print("\n" + "=" * 50)
@@ -368,6 +374,7 @@ def build_monitor_runtime(
     enable_pid: bool = True,
     monitor_enabled: bool = True,
     print_preflight: bool = True,
+    cleaned_output_dir: Optional[str] = None,
 ) -> MonitorRuntime:
     """
     构建可复用的隆众监控运行时资源。
@@ -376,6 +383,15 @@ def build_monitor_runtime(
     """
     settings = settings or get_settings()
     monitor_cfg = settings.monitor
+    cleaned_converter = None
+    if cleaned_output_dir is not None and settings.cleaned.enable:
+        from convert.cleaned_converter import CleanedConverter
+
+        cleaned_converter = CleanedConverter(
+            output_dir=cleaned_output_dir,
+            on_duplicate=settings.cleaned.on_duplicate,
+            filename_max_length=settings.cleaned.filename_max_length,
+        )
     state = MonitorState(
         recent_limit=monitor_cfg.recent_articles_limit,
         poll_history_limit=monitor_cfg.poll_history_limit,
@@ -412,6 +428,7 @@ def build_monitor_runtime(
                 hours_back=hours_back,
                 pages_to_crawl=pages_to_crawl,
                 settings=settings,
+                cleaned_converter=cleaned_converter,
             )
 
         if not monitor_enabled:
@@ -471,6 +488,7 @@ def build_monitor_runtime(
                     keyword=keyword,
                     cookies_manager=scheduler_cookies_manager,
                     converter=converter,
+                    cleaned_converter=cleaned_converter,
                     existing_ids=existing_ids,
                     output_formats=settings.output.default_formats.copy(),
                     max_pages=monitor_cfg.max_pages_per_poll,

@@ -66,10 +66,16 @@ def _make_settings(default_keyword: str = "原油") -> SimpleNamespace:
         save_locally=True,
         default_formats=["json"],
     )
+    cleaned_cfg = SimpleNamespace(
+        enable=True,
+        on_duplicate="skip",
+        filename_max_length=180,
+    )
     return SimpleNamespace(
         monitor=monitor_cfg,
         crawler=crawler_cfg,
         output=output_cfg,
+        cleaned=cleaned_cfg,
         get_qiniu_config=lambda: None,
     )
 
@@ -205,16 +211,19 @@ def test_run_monitor_warns_about_overlapping_keywords(monkeypatch, capsys):
 
 def test_build_monitor_runtime_reuses_scheduler_stack_for_embedded_usage(
     monkeypatch,
+    tmp_path: Path,
 ):
     created_keywords = []
     request_gates = []
     rate_limiters = []
+    cleaned_converters = []
 
     class _DummyScheduler:
         def __init__(self, _state, **kwargs) -> None:
             created_keywords.append(kwargs["keyword"])
             request_gates.append(kwargs.get("request_gate"))
             rate_limiters.append(kwargs.get("rate_limiter"))
+            cleaned_converters.append(kwargs.get("cleaned_converter"))
             self.is_running = False
 
         def start(self) -> None:
@@ -276,6 +285,7 @@ def test_build_monitor_runtime_reuses_scheduler_stack_for_embedded_usage(
         interval_minutes=15,
         no_history=True,
         enable_pid=False,
+        cleaned_output_dir=str(tmp_path / "cleaned"),
     )
 
     assert created_keywords == ["甲醇", "PTA"]
@@ -286,6 +296,8 @@ def test_build_monitor_runtime_reuses_scheduler_stack_for_embedded_usage(
     assert len(rate_limiters) == 2
     assert rate_limiters[0] is not None
     assert rate_limiters[0] is rate_limiters[1]
+    assert cleaned_converters[0] is cleaned_converters[1]
+    assert cleaned_converters[0].output_dir == tmp_path / "cleaned"
 
 
 def test_build_monitor_runtime_uses_isolated_cookies_manager_per_keyword(monkeypatch):

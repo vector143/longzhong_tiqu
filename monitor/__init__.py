@@ -9,9 +9,7 @@
 """
 
 from .keyboard import KeyboardListener
-from .scheduler import CrawlScheduler
 from .state import ArticleRecord, MonitorState, PollRecord
-from .ui import MonitorUI
 from .utils import (
     PidFileManager,
     ThreadSafeSet,
@@ -39,6 +37,19 @@ __all__ = [
     # 入口
     "run_monitor",
 ]
+
+
+def __getattr__(name):
+    """按需加载依赖历史隆众管道的兼容公开符号。"""
+    if name == "CrawlScheduler":
+        from .scheduler import CrawlScheduler
+
+        return CrawlScheduler
+    if name == "MonitorUI":
+        from .ui import MonitorUI
+
+        return MonitorUI
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def run_monitor(*args, **kwargs):

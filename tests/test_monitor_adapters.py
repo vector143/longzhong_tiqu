@@ -1254,6 +1254,37 @@ def test_longzhong_adapter_marks_interval_unit_as_minutes() -> None:
     assert adapter.get_state().extra["interval_unit"] == "minutes"
 
 
+def test_longzhong_adapter_passes_cleaned_output_to_embedded_runtime(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    from monitor import runner
+
+    captured = {}
+    runtime = type("Runtime", (), {"controller": None, "state": None})()
+
+    def fake_build_monitor_runtime(**kwargs):
+        captured.update(kwargs)
+        return runtime
+
+    monkeypatch.setattr(runner, "build_monitor_runtime", fake_build_monitor_runtime)
+    monkeypatch.setattr(runner, "start_monitor_runtime", lambda _runtime: None)
+    monkeypatch.setattr(runner, "stop_monitor_runtime", lambda *args, **kwargs: None)
+
+    output_dir = tmp_path / "cleaned"
+    adapter = module.LongZhongAdapter(
+        keywords=["原油"],
+        interval=30,
+        output_dir=str(output_dir),
+    )
+    monkeypatch.setattr(adapter, "should_stop", lambda: True)
+
+    adapter._run()
+
+    assert captured["cleaned_output_dir"] == str(output_dir)
+    assert adapter.get_state().extra["output_dir"] == str(output_dir)
+
+
 def test_longzhong_adapter_delegates_control_to_embedded_runtime() -> None:
     class _DummyController:
         def __init__(self) -> None:

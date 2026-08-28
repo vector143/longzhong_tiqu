@@ -23,6 +23,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from crawl.jin10_classification import PROVEN_CLASSIFICATIONS
 from monitor.adapter import MonitorState, MonitorStatus
 from monitor.keyboard import KeyboardListener
 from monitor.manager import MonitorManager
@@ -65,7 +66,18 @@ _CHANNEL_DISPLAY_NAMES = {
     "energy": "OilPrice 能源",
     "fx678-futures-kx": "汇通网期货快讯",
     "forex": "外汇",
+    "channel:1": "金十·市场快讯",
+    "channel:2": "金十·期货快讯",
+    "channel:3": "金十·美港快讯",
+    "channel:4": "金十·A股快讯",
+    "channel:5": "金十·商品外汇快讯",
 }
+_CHANNEL_DISPLAY_NAMES.update(
+    {
+        f"classify:{item_id}": f"金十·{name}"
+        for item_id, name in PROVEN_CLASSIFICATIONS.items()
+    }
+)
 
 
 class UnifiedMonitorUI:

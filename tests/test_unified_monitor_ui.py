@@ -194,6 +194,27 @@ def test_unified_ui_renders_schedule_backoff_and_channel_stats_summary() -> None
     assert "oil-channel" not in rendered
 
 
+def test_unified_ui_maps_verified_jin10_classification_names() -> None:
+    manager = MonitorManager()
+    manager.register(
+        _DummyAdapter(
+            "金十数据",
+            extra={
+                "channel_stats": {
+                    "classify:12": 3,
+                    "classify:26": 2,
+                    "classify:33": 1,
+                }
+            },
+        )
+    )
+    ui = UnifiedMonitorUI(manager, console=Console(record=True, width=120))
+
+    summary = ui._build_channel_stats_summary(manager.get_state("金十数据"))
+
+    assert summary == "金十·外汇:3, 金十·央行:2, 金十·债券:1"
+
+
 def test_unified_ui_renders_runtime_control_summary() -> None:
     manager = MonitorManager()
     manager.register(

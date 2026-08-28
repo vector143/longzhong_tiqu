@@ -8,7 +8,8 @@ import hashlib
 import re
 from typing import Dict, Any, List
 
-HTML_RE = re.compile(r'<[^>]+>')
+HTML_RE = re.compile(r"<[^>]+>")
+_INVALID_ARTICLE_IDS = {"", "unknown", "none", "null", "nan"}
 
 
 class Jin10Formatter:
@@ -35,10 +36,13 @@ class Jin10Formatter:
         Returns:
             13字段标准 cleaned JSON
         """
-        article_id = str(item.get("id", ""))
+        raw_id = item.get("id")
+        article_id = str(raw_id).strip() if raw_id is not None else ""
+        if article_id.casefold() in _INVALID_ARTICLE_IDS:
+            article_id = ""
         data = item.get("data", {})
-        content = HTML_RE.sub('', data.get("content") or "").strip()
-        title_en = HTML_RE.sub('', data.get("title") or "").strip()
+        content = HTML_RE.sub("", data.get("content") or "").strip()
+        title_en = HTML_RE.sub("", data.get("title") or "").strip()
         publish_time = item.get("time", "")
         channels = item.get("channel", [])
         important = item.get("important", 0)
@@ -69,7 +73,7 @@ class Jin10Formatter:
         content_digest = hashlib.sha1(dedup_text.encode("utf-8")).hexdigest()
 
         # 原文链接
-        source_url = f"https://www.jin10.com/flash/{article_id}"
+        source_url = f"https://www.jin10.com/flash/{article_id}" if article_id else ""
 
         return {
             "cleaned_text": cleaned_text,

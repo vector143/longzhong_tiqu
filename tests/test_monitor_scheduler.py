@@ -65,6 +65,7 @@ def test_run_incremental_with_retry_does_not_wrap_incremental_with_request_gate(
 
     gate = _DummyGate()
     rate_limiter = _DummyRateLimiter()
+    cleaned_converter = object()
     observed_kwargs = {}
 
     def fake_incremental_crawl(**kwargs) -> CrawlResult:
@@ -84,6 +85,7 @@ def test_run_incremental_with_retry_does_not_wrap_incremental_with_request_gate(
         interval_minutes=1,
         keyword="原油",
         converter=object(),
+        cleaned_converter=cleaned_converter,
         existing_ids=set(),
         output_formats=["json"],
         max_pages=3,
@@ -97,5 +99,6 @@ def test_run_incremental_with_retry_does_not_wrap_incremental_with_request_gate(
 
     assert result.success_count == 1
     assert observed_kwargs["keyword"] == "原油"
+    assert observed_kwargs["cleaned_converter"] is cleaned_converter
     assert gate.enter_count == 0
     assert rate_limiter.acquire_count == 1

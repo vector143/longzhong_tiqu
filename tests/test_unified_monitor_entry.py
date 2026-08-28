@@ -49,6 +49,13 @@ def test_phase_one_defaults_include_exact_channels_feeds_and_ledger(
     assert args.ledger.endswith("output/report/events.sqlite3")
 
 
+def test_unified_entry_import_does_not_eagerly_require_legacy_storage() -> None:
+    import monitor
+
+    assert "CrawlScheduler" not in monitor.__dict__
+    assert "MonitorUI" not in monitor.__dict__
+
+
 def test_bootstrap_subcommand_only_reads_history_and_does_not_start_manager(
     monkeypatch,
     tmp_path: Path,
@@ -101,6 +108,7 @@ def test_bootstrap_command_uses_explicit_phase_one_source_mapping(
         ("华尔街见闻", "https://wallstreetcn.com/live/1", "wallstreetcn"),
         ("WSJ Markets", "https://www.wsj.com/articles/1", "wsj"),
         ("WSJ Economy", "https://www.wsj.com/articles/2", "wsj"),
+        ("金十数据", "https://www.jin10.com/flash/1", "jin10"),
         ("金十期货", "https://qihuo.jin10.com/flashDetail.html?id=1", "jin10_qihuo"),
         ("新浪财经", "https://finance.sina.com.cn/doc-1.shtml", "sina"),
         ("OilPrice.com", "https://oilprice.com/article-1", "oilprice"),
@@ -235,6 +243,142 @@ def test_main_registers_independent_phase_one_feeds_and_passes_fx_pages(
     assert by_name["汇通网"].kwargs["pages"] == 4
     assert by_name["汇通网外汇"].kwargs["pages"] == 4
     assert all(adapter.kwargs["ledger_path"] == str(ledger) for adapter in registered)
+    assert all(
+        adapter.kwargs["output_dir"] == str(ledger.parent / "cleaned")
+        for adapter in registered
+    )
+
+
+def test_entry_routes_all_outputs_to_the_ledger_cleaned_directory(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    registered = []
+
+    class DummyManager:
+        def register(self, adapter):
+            registered.append(adapter)
+
+        def start_all(self):
+            return None
+
+        def stop_all(self, timeout: float = 10.0):
+            return None
+
+    class DummyUI:
+        def __init__(self, manager, refresh_rate: float = 0.2):
+            self.manager = manager
+
+        def run(self):
+            return None
+
+    def adapter_class(name):
+        class DummyAdapter:
+            def __init__(self, **kwargs):
+                self.name = name
+                self.kwargs = kwargs
+
+        return DummyAdapter
+
+    adapter_names = {
+        "Jin10Adapter": "金十数据",
+        "QihuoAdapter": "金十期货",
+    }
+    monkeypatch.setattr(module, "MonitorManager", DummyManager)
+    monkeypatch.setattr(module, "UnifiedMonitorUI", DummyUI)
+    monkeypatch.setattr(module.signal, "signal", lambda *args, **kwargs: None)
+    for attribute, name in adapter_names.items():
+        monkeypatch.setattr(module, attribute, adapter_class(name))
+
+    ledger = tmp_path / "report" / "events.sqlite3"
+    expected_output = str(ledger.parent / "cleaned")
+
+    assert (
+        module.main(
+            [
+                "--ledger",
+                str(ledger),
+                "--disable-wsj",
+                "--disable-inv",
+                "--disable-sina",
+                "--disable-qhrb",
+                "--disable-oilprice",
+                "--disable-oilprice-energy",
+                "--disable-wsj-markets",
+                "--disable-wsj-economy",
+                "--disable-fx678",
+                "--disable-fx678-forex",
+            ]
+        )
+        == 0
+    )
+
+    assert len(registered) == len(adapter_names)
+    assert {
+        adapter.name: adapter.kwargs.get("output_dir") for adapter in registered
+    } == {name: expected_output for name in adapter_names.values()}
+
+
+def test_default_full_entry_routes_all_enabled_adapters_to_one_output_directory(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    registered = []
+
+    class DummyManager:
+        def register(self, adapter):
+            registered.append(adapter)
+
+        def start_all(self):
+            return None
+
+        def stop_all(self, timeout: float = 10.0):
+            return None
+
+    class DummyUI:
+        def __init__(self, manager, refresh_rate: float = 0.2):
+            self.manager = manager
+
+        def run(self):
+            return None
+
+    def adapter_class(name):
+        class DummyAdapter:
+            def __init__(self, **kwargs):
+                self.name = name
+                self.kwargs = kwargs
+
+        return DummyAdapter
+
+    adapter_names = {
+        "WallStreetCNAdapter": "华尔街见闻",
+        "InvestingAdapter": "Investing.com",
+        "Jin10Adapter": "金十数据",
+        "QihuoAdapter": "金十期货",
+        "SinaAdapter": "新浪财经",
+        "QHRBAdapter": "期货日报",
+        "OilPriceAdapter": "OilPrice main",
+        "OilPriceEnergyAdapter": "OilPrice Energy",
+        "WSJAdapter": "WSJ Markets",
+        "WSJEconomyAdapter": "WSJ Economy",
+        "Fx678Adapter": "汇通网",
+        "Fx678ForexAdapter": "汇通网外汇",
+    }
+    monkeypatch.setattr(module, "MonitorManager", DummyManager)
+    monkeypatch.setattr(module, "UnifiedMonitorUI", DummyUI)
+    monkeypatch.setattr(module.signal, "signal", lambda *args, **kwargs: None)
+    for attribute, name in adapter_names.items():
+        monkeypatch.setattr(module, attribute, adapter_class(name))
+
+    ledger = tmp_path / "report" / "events.sqlite3"
+    expected_output = str(ledger.parent / "cleaned")
+
+    assert module.main(["--ledger", str(ledger)]) == 0
+
+    assert len(registered) == len(adapter_names)
+    assert {adapter.name: adapter.kwargs["output_dir"] for adapter in registered} == {
+        name: expected_output for name in adapter_names.values()
+    }
 
 
 def test_main_passes_investing_runtime_args_from_unified_entry(monkeypatch) -> None:
@@ -310,6 +454,7 @@ def test_main_passes_investing_runtime_args_from_unified_entry(monkeypatch) -> N
 
 def test_unified_entry_defaults_to_current_command_without_lz_or_ppi100(
     monkeypatch,
+    tmp_path: Path,
 ) -> None:
     registered = []
 
@@ -378,6 +523,10 @@ def test_unified_entry_defaults_to_current_command_without_lz_or_ppi100(
             "--disable-sina",
             "--disable-oilprice",
             "--disable-wsj-markets",
+            "--ledger",
+            str(tmp_path / "events.sqlite3"),
+            "--output-dir",
+            str(tmp_path / "cleaned"),
         ],
     )
 
@@ -389,10 +538,17 @@ def test_unified_entry_defaults_to_current_command_without_lz_or_ppi100(
     assert by_name["华尔街见闻"].kwargs["interval"] == 30
     assert by_name["Investing.com"].kwargs["interval"] == 30
     assert by_name["Investing.com"].kwargs["proxy"] == "http://127.0.0.1:7897"
+    assert by_name["金十数据"].kwargs["ledger_path"] == str(tmp_path / "events.sqlite3")
+    assert by_name["金十数据"].kwargs["output_dir"] == str(tmp_path / "cleaned")
     assert "金十期货" in by_name
+    for name in ["华尔街见闻", "Investing.com", "金十数据", "期货日报", "金十期货"]:
+        assert by_name[name].kwargs["output_dir"] == str(tmp_path / "cleaned")
 
 
-def test_unified_entry_can_explicitly_enable_lz_and_ppi100(monkeypatch) -> None:
+def test_unified_entry_can_explicitly_enable_lz_and_ppi100(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
     registered = []
 
     class _DummyManager:
@@ -458,6 +614,10 @@ def test_unified_entry_can_explicitly_enable_lz_and_ppi100(monkeypatch) -> None:
             "--disable-sina",
             "--disable-oilprice",
             "--disable-wsj-markets",
+            "--ledger",
+            str(tmp_path / "events.sqlite3"),
+            "--output-dir",
+            str(tmp_path / "cleaned"),
         ],
     )
 
@@ -465,5 +625,7 @@ def test_unified_entry_can_explicitly_enable_lz_and_ppi100(monkeypatch) -> None:
 
     by_name = {adapter.name: adapter for adapter in registered}
     assert by_name["隆众资讯"].kwargs["interval"] == 1
+    assert by_name["隆众资讯"].kwargs["output_dir"] == str(tmp_path / "cleaned")
+    assert by_name["生意社"].kwargs["output_dir"] == str(tmp_path / "cleaned")
     assert "生意社" in by_name
     assert "金十期货" in by_name

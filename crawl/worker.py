@@ -51,6 +51,7 @@ def crawl_article_worker_async(
     output_formats: List[str],
     converter: AsyncFormatConverter,
     delay: float = 1,
+    cleaned_converter: Optional[CleanedConverter] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     异步版本的工作线程函数
@@ -61,6 +62,7 @@ def crawl_article_worker_async(
         output_formats: 输出格式列表
         converter: 格式转换器
         delay: 请求间延时
+        cleaned_converter: 可选的 cleaned 转换器；未传时使用项目默认配置
 
     Returns:
         处理结果字典，失败返回None
@@ -119,7 +121,11 @@ def crawl_article_worker_async(
                     local_files["json"] = json_result["local_path"]
 
                 # 转换为 cleaned 格式（异常隔离，不影响主流程）
-                cleaned_conv = _get_cleaned_converter()
+                cleaned_conv = (
+                    cleaned_converter
+                    if cleaned_converter is not None
+                    else _get_cleaned_converter()
+                )
                 if cleaned_conv is not None:
                     try:
                         content_text, tables = html_to_text_and_tables(html_content)

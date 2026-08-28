@@ -16,6 +16,7 @@ from core import IncrementalUpdateLogger, UniversalNamingSystem
 from storage import save_results
 
 if TYPE_CHECKING:
+    from convert.cleaned_converter import CleanedConverter
     from monitor.utils import ThreadSafeSet
 
 
@@ -39,6 +40,7 @@ def crawl_articles_async_multithread(
     days_back: Optional[int] = None,
     hours_back: Optional[int] = None,
     converter: Optional[AsyncFormatConverter] = None,
+    cleaned_converter: Optional["CleanedConverter"] = None,
     max_crawl_workers: int = 5,
     max_upload_workers: int = 3,
 ) -> List[Dict[str, Any]]:
@@ -54,6 +56,7 @@ def crawl_articles_async_multithread(
         days_back: 向前追溯天数
         hours_back: 向前追溯小时数
         converter: 格式转换器
+        cleaned_converter: 可选的 cleaned 转换器；用于显式覆盖输出目录
         max_crawl_workers: 最大爬取线程数
         max_upload_workers: 最大上传线程数
 
@@ -127,6 +130,7 @@ def crawl_articles_async_multithread(
                 output_formats,
                 converter,
                 delay,
+                cleaned_converter,
             ): article_data
             for article_data in all_article_data
         }
@@ -172,6 +176,7 @@ def extract_from_keyword_async_multithread(
     upload_to_qiniu: bool = None,
     max_crawl_workers: int = None,
     max_upload_workers: int = None,
+    cleaned_converter: Optional["CleanedConverter"] = None,
 ) -> None:
     """
     异步多线程主函数 - 增强时间范围控制和日志记录
@@ -189,6 +194,7 @@ def extract_from_keyword_async_multithread(
         upload_to_qiniu: 是否上传七牛云（默认从配置读取）
         max_crawl_workers: 最大爬取线程数（默认从配置读取）
         max_upload_workers: 最大上传线程数（默认从配置读取）
+        cleaned_converter: 可选的 cleaned 转换器；用于显式覆盖输出目录
     """
     # 从配置加载默认值
     settings = get_settings()
@@ -279,6 +285,7 @@ def extract_from_keyword_async_multithread(
             days_back=days_back,
             hours_back=hours_back,
             converter=converter,
+            cleaned_converter=cleaned_converter,
             max_crawl_workers=max_crawl_workers,
             max_upload_workers=max_upload_workers,
         )
@@ -352,6 +359,7 @@ def incremental_crawl(
     existing_ids: Union[Set[str], "ThreadSafeSet"],
     cookies_manager: Optional[OilChemCookiesManager] = None,
     converter: Optional[AsyncFormatConverter] = None,
+    cleaned_converter: Optional["CleanedConverter"] = None,
     output_formats: Optional[List[str]] = None,
     max_pages: int = 3,
     early_stop_threshold: int = 10,
@@ -365,6 +373,7 @@ def incremental_crawl(
         existing_ids: 已存在的文章ID集合（支持普通set或ThreadSafeSet，会被原地更新）
         cookies_manager: Cookie管理器
         converter: 格式转换器
+        cleaned_converter: 可选的 cleaned 转换器；用于显式覆盖输出目录
         output_formats: 输出格式列表
         max_pages: 最大爬取页数
         early_stop_threshold: 连续遇到旧文章阈值，触发提前停止
@@ -445,7 +454,12 @@ def incremental_crawl(
             }
 
             result = crawl_article_worker_async(
-                article_data, session, output_formats, converter, delay
+                article_data,
+                session,
+                output_formats,
+                converter,
+                delay,
+                cleaned_converter,
             )
 
             if result:

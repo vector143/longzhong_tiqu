@@ -13,7 +13,7 @@ from __future__ import annotations
 import threading
 import time
 from datetime import datetime
-from typing import Callable, List, Optional, TypeVar, Union
+from typing import TYPE_CHECKING, Callable, List, Optional, TypeVar, Union
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -21,11 +21,21 @@ from clients import OilChemCookiesManager
 from config import get_settings
 from convert import AsyncFormatConverter
 from core import UniversalNamingSystem
-from crawl.pipeline import CrawlResult, incremental_crawl
 from monitor.state import MonitorState
 from monitor.utils import ThreadSafeSet, TokenBucketRateLimiter, retry_with_backoff
 
+if TYPE_CHECKING:
+    from convert.cleaned_converter import CleanedConverter
+    from crawl.pipeline import CrawlResult
+
 T = TypeVar("T")
+
+
+def incremental_crawl(*args, **kwargs):
+    """延迟加载历史隆众管道，保留调度器的可替换测试 seam。"""
+    from crawl.pipeline import incremental_crawl as _incremental_crawl
+
+    return _incremental_crawl(*args, **kwargs)
 
 
 class CrawlScheduler:
@@ -48,6 +58,7 @@ class CrawlScheduler:
         keyword: Optional[str] = None,
         cookies_manager: Optional[OilChemCookiesManager] = None,
         converter: Optional[AsyncFormatConverter] = None,
+        cleaned_converter: Optional["CleanedConverter"] = None,
         existing_ids: Optional[Union[ThreadSafeSet, set]] = None,
         output_formats: Optional[List[str]] = None,
         max_pages: Optional[int] = None,
@@ -69,6 +80,7 @@ class CrawlScheduler:
             keyword: 搜索关键词，默认从配置读取
             cookies_manager: Cookie 管理器（外部注入）
             converter: 格式转换器（外部注入）
+            cleaned_converter: cleaned 格式转换器（外部注入）
             existing_ids: 已存在文章 ID 集合，默认从 CSV 加载
             output_formats: 输出格式列表
             max_pages: 每次轮询最大页数
@@ -125,6 +137,7 @@ class CrawlScheduler:
         # 外部注入的依赖
         self.cookies_manager = cookies_manager
         self.converter = converter
+        self.cleaned_converter = cleaned_converter
         self._on_poll_complete = on_poll_complete
 
         # 加载已存在的文章 ID（使用线程安全集合）
@@ -315,9 +328,9 @@ class CrawlScheduler:
         had_error = False
         try:
             self.state.begin_poll()
-            print(f"\n{'='*50}")
+            print(f"\n{'=' * 50}")
             print(f"🔍 开始轮询 ({datetime.now().strftime('%H:%M:%S')})")
-            print(f"{'='*50}")
+            print(f"{'=' * 50}")
 
             # 验证 Cookie 会话
             if self.validate_session_before_poll and self.cookies_manager:
@@ -399,6 +412,7 @@ class CrawlScheduler:
                 existing_ids=self.existing_ids,
                 cookies_manager=self.cookies_manager,
                 converter=self.converter,
+                cleaned_converter=self.cleaned_converter,
                 output_formats=self.output_formats,
                 max_pages=self.max_pages,
                 early_stop_threshold=self.early_stop_threshold,

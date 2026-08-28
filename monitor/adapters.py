@@ -909,11 +909,13 @@ class LongZhongAdapter(MonitorAdapter):
         keywords: List[str],
         interval: int = 30,
         no_history: bool = True,
+        output_dir: Optional[str] = None,
     ):
         super().__init__(name="隆众资讯")
         self.keywords = keywords
         self.interval = interval
         self.no_history = no_history
+        self.output_dir = str(output_dir) if output_dir is not None else None
         self._runtime = None
         self._configure_runtime_metadata(
             mode="embedded-runtime",
@@ -924,6 +926,8 @@ class LongZhongAdapter(MonitorAdapter):
         self._state.extra["interval"] = interval
         self._state.extra["interval_unit"] = "minutes"
         self._state.extra["runtime_mode"] = "embedded"
+        if self.output_dir is not None:
+            self._state.extra["output_dir"] = self.output_dir
 
     def _runtime_controller(self):
         """获取嵌入式 runtime 的调度控制器。"""
@@ -1035,6 +1039,7 @@ class LongZhongAdapter(MonitorAdapter):
                 no_history=self.no_history,
                 enable_pid=False,
                 print_preflight=False,
+                cleaned_output_dir=self.output_dir,
             )
             start_monitor_runtime(self._runtime)
 
@@ -1060,7 +1065,7 @@ class LongZhongAdapter(MonitorAdapter):
 DEFAULT_JIN10_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
 
 
-class Jin10Adapter(MonitorAdapter):
+class Jin10Adapter(EventAwareAdapter, MonitorAdapter):
     """金十数据监控适配器"""
 
     def __init__(
@@ -1068,11 +1073,17 @@ class Jin10Adapter(MonitorAdapter):
         interval: int = 300,
         include_channels: tuple = (1, 2, 3, 5),
         output_dir: Optional[str] = None,
+        ledger_path: Optional[str] = None,
+        event_ingress: Optional[EventIngress] = None,
     ):
         super().__init__(name="金十数据")
         self.interval = interval
         self.include_channels = include_channels
         self.output_dir = str(output_dir or DEFAULT_JIN10_OUTPUT_DIR)
+        self._configure_event_ingress(
+            event_ingress=event_ingress,
+            ledger_path=ledger_path,
+        )
         self._configure_runtime_metadata(
             mode="single-loop",
             worker_count=1,
@@ -1083,107 +1094,214 @@ class Jin10Adapter(MonitorAdapter):
         self._state.extra["output_dir"] = self.output_dir
         self._state.extra["total_fetched"] = 0
         self._state.extra["last_id"] = None
+        self._state.extra["classification_window_size"] = 0
+        self._state.extra["classification_matches"] = 0
+        self._state.extra["classification_unmatched"] = 0
+        self._state.extra["classification_duplicates"] = 0
+        self._state.extra["classification_error"] = ""
+        self._state.extra["last_items"] = []
+        self._state.extra["recent_items"] = []
         self._idle_rounds = 0
+
+    def _before_start(self) -> None:
+        """重置当前监控会话统计，保留持久事件账本。"""
+
+        self._idle_rounds = 0
+        self._state.items_count = 0
+        self._state.total_items = 0
+        self._state.running_time = 0.0
+        self._state.last_run = None
+        self._state.last_error = None
+        self._state.extra["total_fetched"] = 0
+        self._state.extra["last_id"] = None
+        self._state.extra["classification_window_size"] = 0
+        self._state.extra["classification_matches"] = 0
+        self._state.extra["classification_unmatched"] = 0
+        self._state.extra["classification_duplicates"] = 0
+        self._state.extra["classification_error"] = ""
+        self._state.extra["last_items"] = []
+        self._state.extra["recent_items"] = []
+        self._state.extra["channel_stats"] = {}
+        self._state.extra["stream_stats"] = {}
+        self._state.extra["skipped_invalid_identity"] = 0
+        self._state.extra["skipped_invalid_content"] = 0
+        self._state.extra["pending_materializations"] = 0
+        self._state.extra["next_run_at"] = None
+        self._state.extra["ledger_healthy"] = self._event_ingress is not None
+
+    @staticmethod
+    def _source_channels(item: Dict[str, Any]) -> tuple[str, ...]:
+        """保留 channel/classify 两套独立命名空间；永不消费 kinds。"""
+
+        result = []
+        for taxonomy, key in (("channel", "channel"), ("classify", "classify")):
+            values = item.get(key) or ()
+            if not isinstance(values, (list, tuple, set)):
+                values = (values,)
+            for value in values:
+                if isinstance(value, bool):
+                    continue
+                normalized = str(value).strip()
+                if normalized:
+                    result.append(f"{taxonomy}:{normalized}")
+        return tuple(result)
+
+    def ingest_flash(
+        self,
+        crawler,
+        formatter: Jin10Formatter,
+        items: Iterable[Dict[str, Any]],
+        *,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        """将 staged 普通流连同官方分类关系提交到账本后再确认水位。"""
+
+        batch = list(items)
+        try:
+            candidates = []
+            formatted_items = []
+            for item in batch:
+                payload = formatter.format_to_standard(item)
+                event_id = str(item.get("id") or "").strip()
+                formatted_items.append((event_id, payload))
+                candidates.append(
+                    EventCandidate.from_source(
+                        "jin10",
+                        payload,
+                        stable_id=item.get("id"),
+                        source_url=payload.get("source_url"),
+                        source_channels=self._source_channels(item),
+                        file_prefix="JIN10",
+                    )
+                )
+            stream_id = "jin10:flash"
+            ingress = self._get_event_ingress()
+            report = self.ingest_observations(
+                stream_id,
+                candidates,
+                baseline=ingress.stream_requires_baseline(stream_id),
+                poll_complete=poll_complete,
+            )
+        except Exception:
+            crawler.release(batch)
+            raise
+        if report.committable:
+            crawler.ack(batch)
+            new_event_ids = {
+                event.identity.event_id
+                for event in report.events
+                if event.new_event and event.materialized
+            }
+            recent = [
+                {"title": payload["title"], "time": payload["publish_time"]}
+                for event_id, payload in formatted_items
+                if event_id in new_event_ids
+            ][:5]
+            if recent:
+                self._state.extra["last_items"] = recent
+                self._state.extra["recent_items"] = recent
+        else:
+            crawler.release(batch)
+        return report
+
+    def _sync_classification_state(self, crawler) -> None:
+        self._state.extra["classification_window_size"] = int(
+            getattr(crawler, "last_classification_window_size", 0)
+        )
+        self._state.extra["classification_matches"] = int(
+            getattr(crawler, "last_classification_matches", 0)
+        )
+        self._state.extra["classification_unmatched"] = int(
+            getattr(crawler, "last_classification_unmatched", 0)
+        )
+        self._state.extra["classification_duplicates"] = int(
+            getattr(crawler, "last_classification_duplicates", 0)
+        )
+        self._state.extra["classification_error"] = str(
+            getattr(crawler, "last_classification_error", "") or ""
+        )
 
     def _run(self):
         crawler = Jin10Crawler(include_channels=self.include_channels, skip_vip=True)
         formatter = Jin10Formatter()
 
         try:
+            recovery = self.reconcile_pending("jin10", "jin10:flash")
+            if not recovery.committable:
+                raise EventIngressError("pending 事件协调未完成")
             initial_items = crawler.init_baseline()
+            initial_report = self.ingest_flash(
+                crawler,
+                formatter,
+                initial_items,
+                poll_complete=getattr(crawler, "last_poll_complete", True),
+            )
+            if not initial_report.committable:
+                raise EventIngressError("启动基线未完成")
             self._state.extra["last_id"] = crawler.last_id
+            self._sync_classification_state(crawler)
         except Exception as e:
             self._state.status = MonitorStatus.ERROR
             self._state.last_error = f"金十初始化失败: {e}"
+            self._close_event_ingress()
             return
 
-        output_path = Path(self.output_dir)
-        output_path.mkdir(parents=True, exist_ok=True)
+        try:
+            while not self.should_stop():
+                if not self.wait_if_paused():
+                    break
 
-        # 处理首批数据
-        if initial_items:
-            self._process_jin10_items(initial_items, formatter, output_path)
+                try:
+                    new_items = crawler.fetch_latest()
+                    report = self.ingest_flash(
+                        crawler,
+                        formatter,
+                        new_items,
+                        poll_complete=getattr(crawler, "last_poll_complete", True),
+                    )
 
-        while not self.should_stop():
-            if not self.wait_if_paused():
-                break
+                    finished_at = datetime.now()
+                    self._state.extra["total_fetched"] = crawler.total_fetched
+                    self._state.extra["last_id"] = crawler.last_id
+                    self._sync_classification_state(crawler)
+                    self._state.last_run = finished_at
+                    if report.committable:
+                        self._state.last_error = None
 
-            try:
-                new_items = crawler.fetch_latest()
-                self._process_jin10_items(new_items, formatter, output_path)
+                    if report.new_events > 0:
+                        self._idle_rounds = 0
+                    else:
+                        self._idle_rounds += 1
 
-                finished_at = datetime.now()
-                self._state.extra["total_fetched"] = crawler.total_fetched
-                self._state.extra["last_id"] = crawler.last_id
-                self._state.last_run = finished_at
-                self._state.last_error = None
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=self._compute_wait()
+                    )
 
-                if len(new_items) > 0:
+                except Exception as e:
                     self._idle_rounds = 0
-                else:
-                    self._idle_rounds += 1
+                    finished_at = datetime.now()
+                    self._state.last_error = f"金十轮询失败: {e}"
+                    self._state.items_count = 0
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=10
+                    )
 
-                self._state.extra["next_run_at"] = (
-                    finished_at + timedelta(seconds=self._compute_wait())
-                )
-
-            except Exception as e:
-                self._idle_rounds = 0
-                finished_at = datetime.now()
-                self._state.last_error = f"金十轮询失败: {e}"
-                self._state.items_count = 0
-                self._state.extra["next_run_at"] = (
-                    finished_at + timedelta(seconds=10)
-                )
-
-            if not self.wait_interval(self._compute_wait()):
-                break
-
-    def _process_jin10_items(self, items, formatter, output_path):
-        formatted_items = []
-        saved_count = 0
-        for item in items:
-            try:
-                standard_data = formatter.format_to_standard(item)
-                self._save_item(standard_data, output_path)
-                formatted_items.append(standard_data)
-                saved_count += 1
-            except Exception as e:
-                logger.warning(f"金十保存单条失败: {e}")
-
-        self._state.items_count = saved_count
-        self._state.total_items += saved_count
-
-        if saved_count > 0:
-            recent = [
-                {"title": fd["title"], "time": fd["publish_time"]}
-                for fd in formatted_items[:5]
-            ]
-            self._state.extra["last_items"] = recent
-            self._state.extra["recent_items"] = recent
+                if not self.wait_interval(self._compute_wait()):
+                    break
+        finally:
+            self._close_event_ingress()
 
     def _compute_wait(self) -> int:
         if self._idle_rounds == 0:
             return self.interval
         return min(self.interval * (2 ** min(self._idle_rounds, 4)), 600)
 
-    @staticmethod
-    def _save_item(standard_data: dict, output_path: Path) -> None:
-        article_id = standard_data.get("article_id", "unknown")
-        date_str = standard_data.get("date", "").replace("-", "")
-        if not date_str:
-            date_str = datetime.now().strftime("%Y%m%d")
-        filename = f"JIN10_{date_str}_{article_id}.json"
-        filepath = output_path / filename
-
-        with open(filepath, "w", encoding="utf-8") as f:
-            json.dump(standard_data, f, ensure_ascii=False, indent=2)
-
 
 DEFAULT_PPI100_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
 
 
 DEFAULT_QIHUO_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
 
 class QihuoAdapter(EventAwareAdapter, MonitorAdapter):
     """金十期货监控适配器"""
@@ -1416,7 +1534,9 @@ class PPI100Adapter(MonitorAdapter):
 
             try:
                 new_entries = crawler.fetch_latest()
-                self._process_entries(new_entries, formatter, crawler._session, output_path)
+                self._process_entries(
+                    new_entries, formatter, crawler._session, output_path
+                )
 
                 finished_at = datetime.now()
                 self._state.last_run = finished_at
@@ -1429,8 +1549,8 @@ class PPI100Adapter(MonitorAdapter):
 
                 self._state.extra["total_fetched"] = crawler.total_fetched
                 self._state.extra["seen_ids_count"] = crawler.seen_count
-                self._state.extra["next_run_at"] = (
-                    finished_at + timedelta(seconds=self._compute_wait())
+                self._state.extra["next_run_at"] = finished_at + timedelta(
+                    seconds=self._compute_wait()
                 )
 
             except Exception as e:
@@ -1438,9 +1558,7 @@ class PPI100Adapter(MonitorAdapter):
                 finished_at = datetime.now()
                 self._state.last_error = f"生意社轮询失败: {e}"
                 self._state.items_count = 0
-                self._state.extra["next_run_at"] = (
-                    finished_at + timedelta(seconds=10)
-                )
+                self._state.extra["next_run_at"] = finished_at + timedelta(seconds=10)
 
             if not self.wait_interval(self._compute_wait()):
                 break
@@ -1504,7 +1622,7 @@ class PPI100Adapter(MonitorAdapter):
 
     @staticmethod
     def _extract_date_from_url(url: str) -> str:
-        m = re.search(r'detail-(\d{8})-', url)
+        m = re.search(r"detail-(\d{8})-", url)
         if m:
             return m.group(1)
         logger.warning("无法从URL提取日期: %s，使用今天", url)
@@ -1529,7 +1647,9 @@ class PPI100Adapter(MonitorAdapter):
             json.dump(standard_data, f, ensure_ascii=False, indent=2)
 
     @staticmethod
-    def _fetch_detail(session: requests.Session, url: str, timeout: int = 15) -> Optional[str]:
+    def _fetch_detail(
+        session: requests.Session, url: str, timeout: int = 15
+    ) -> Optional[str]:
         for _attempt in range(3):
             try:
                 resp = session.get(url, timeout=timeout)
@@ -1596,7 +1716,9 @@ class QHRBAdapter(MonitorAdapter):
 
             try:
                 new_entries = crawler.fetch_latest()
-                self._process_entries(new_entries, formatter, crawler._session, output_path)
+                self._process_entries(
+                    new_entries, formatter, crawler._session, output_path
+                )
 
                 finished_at = datetime.now()
                 self._state.last_run = finished_at
@@ -1609,8 +1731,8 @@ class QHRBAdapter(MonitorAdapter):
                 else:
                     self._idle_rounds += 1
 
-                self._state.extra["next_run_at"] = (
-                    finished_at + timedelta(seconds=self._compute_wait())
+                self._state.extra["next_run_at"] = finished_at + timedelta(
+                    seconds=self._compute_wait()
                 )
 
             except Exception as e:
@@ -1618,9 +1740,7 @@ class QHRBAdapter(MonitorAdapter):
                 finished_at = datetime.now()
                 self._state.last_error = f"期货日报轮询失败: {e}"
                 self._state.items_count = 0
-                self._state.extra["next_run_at"] = (
-                    finished_at + timedelta(seconds=10)
-                )
+                self._state.extra["next_run_at"] = finished_at + timedelta(seconds=10)
 
             if not self.wait_interval(self._compute_wait()):
                 break
@@ -1714,6 +1834,7 @@ class QHRBAdapter(MonitorAdapter):
 
 
 DEFAULT_SINA_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
 
 class SinaAdapter(EventAwareAdapter, MonitorAdapter):
     """新浪财经期货监控适配器"""

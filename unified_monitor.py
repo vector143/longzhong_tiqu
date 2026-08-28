@@ -49,6 +49,7 @@ PHASE_ONE_HISTORICAL_NAMESPACES = {
     "WSJ Markets": "wsj",
     "WSJ Economy": "wsj",
     "WSJ": "wsj",
+    "金十数据": "jin10",
     "金十期货": "jin10_qihuo",
     "新浪财经": "sina",
     "OilPrice.com": "oilprice",
@@ -106,7 +107,7 @@ def parse_args(argv=None):
   python unified_monitor.py --enable-ppi100
 
   # 只跑金十数据
-  python unified_monitor.py --disable-wsj --disable-inv --disable-qhrb
+  python unified_monitor.py --disable-wsj --disable-inv --disable-qihuo --disable-sina --disable-qhrb --disable-oilprice --disable-oilprice-energy --disable-wsj-markets --disable-wsj-economy --disable-fx678 --disable-fx678-forex
 
   # 自定义轮询间隔
   python unified_monitor.py --enable-lz --lz-interval 1 --wsj-interval 30 --inv-interval 30 --jin10-interval 45
@@ -435,6 +436,12 @@ def parse_args(argv=None):
         default=str(DEFAULT_EVENT_LEDGER_PATH),
         help="一期来源事件账本路径（需先运行 bootstrap）",
     )
+    parser.add_argument(
+        "--output-dir",
+        type=str,
+        default=None,
+        help="统一 cleaned 输出目录；默认使用事件账本同级的 cleaned 目录",
+    )
 
     # UI 配置
     parser.add_argument(
@@ -493,6 +500,11 @@ def main(argv=None):
     if command_argv and command_argv[0] == "bootstrap":
         return _bootstrap_command(command_argv[1:])
     args = parse_args(command_argv)
+    output_dir = str(
+        Path(args.output_dir).expanduser().resolve()
+        if args.output_dir
+        else Path(args.ledger).expanduser().resolve().parent / "cleaned"
+    )
 
     print("=" * 60)
     print("🎯 统一监控系统")
@@ -511,6 +523,7 @@ def main(argv=None):
             keywords=keywords,
             interval=args.lz_interval,
             no_history=True,
+            output_dir=output_dir,
         )
         manager.register(lz_adapter)
         enabled_count += 1
@@ -521,6 +534,7 @@ def main(argv=None):
             channels=args.wsj_channels,
             interval=args.wsj_interval,
             important_only=args.wsj_important,
+            output_dir=output_dir,
             ledger_path=args.ledger,
         )
         manager.register(wsj_adapter)
@@ -532,6 +546,7 @@ def main(argv=None):
             channels=args.inv_channels,
             interval=args.inv_interval,
             proxy=args.inv_proxy,
+            output_dir=output_dir,
             delay=args.inv_delay,
             max_pages=args.inv_max_pages,
             workers=args.inv_workers,
@@ -546,6 +561,8 @@ def main(argv=None):
         jin10_adapter = Jin10Adapter(
             interval=args.jin10_interval,
             include_channels=tuple(args.jin10_channels),
+            output_dir=output_dir,
+            ledger_path=args.ledger,
         )
         manager.register(jin10_adapter)
         enabled_count += 1
@@ -555,6 +572,7 @@ def main(argv=None):
         qihuo_adapter = QihuoAdapter(
             interval=args.qihuo_interval,
             include_channels=tuple(args.qihuo_channels),
+            output_dir=output_dir,
             ledger_path=args.ledger,
         )
         manager.register(qihuo_adapter)
@@ -565,6 +583,7 @@ def main(argv=None):
         sina_adapter = SinaAdapter(
             interval=args.sina_interval,
             include_channels=tuple(args.sina_channels),
+            output_dir=output_dir,
             ledger_path=args.ledger,
         )
         manager.register(sina_adapter)
@@ -575,6 +594,7 @@ def main(argv=None):
         ppi100_adapter = PPI100Adapter(
             interval=args.ppi100_interval,
             include_cats=tuple(args.ppi100_cats),
+            output_dir=output_dir,
         )
         manager.register(ppi100_adapter)
         enabled_count += 1
@@ -584,6 +604,7 @@ def main(argv=None):
         qhrb_adapter = QHRBAdapter(
             interval=args.qhrb_interval,
             channels=tuple(args.qhrb_channels),
+            output_dir=output_dir,
             proxy=args.qhrb_proxy,
         )
         manager.register(qhrb_adapter)
@@ -593,6 +614,7 @@ def main(argv=None):
         print("✅ OilPrice main")
         oilprice_adapter = OilPriceAdapter(
             interval=args.oilprice_interval,
+            output_dir=output_dir,
             proxy=args.rss_proxy,
             ledger_path=args.ledger,
         )
@@ -603,6 +625,7 @@ def main(argv=None):
         print("✅ OilPrice Energy")
         oilprice_energy_adapter = OilPriceEnergyAdapter(
             interval=args.oilprice_energy_interval,
+            output_dir=output_dir,
             proxy=args.rss_proxy,
             ledger_path=args.ledger,
         )
@@ -613,6 +636,7 @@ def main(argv=None):
         print("✅ WSJ Markets")
         wsj_adapter = WSJAdapter(
             interval=args.wsj_markets_interval,
+            output_dir=output_dir,
             proxy=args.rss_proxy,
             ledger_path=args.ledger,
         )
@@ -623,6 +647,7 @@ def main(argv=None):
         print("✅ WSJ Economy")
         wsj_economy_adapter = WSJEconomyAdapter(
             interval=args.wsj_economy_interval,
+            output_dir=output_dir,
             proxy=args.rss_proxy,
             ledger_path=args.ledger,
         )
@@ -633,6 +658,7 @@ def main(argv=None):
         print("✅ 汇通网 FX678")
         fx678_adapter = Fx678Adapter(
             interval=args.fx678_interval,
+            output_dir=output_dir,
             proxy=args.rss_proxy,
             pages=args.fx678_pages,
             ledger_path=args.ledger,
@@ -644,6 +670,7 @@ def main(argv=None):
         print("✅ 汇通网外汇正文")
         fx678_forex_adapter = Fx678ForexAdapter(
             interval=args.fx678_forex_interval,
+            output_dir=output_dir,
             proxy=args.rss_proxy,
             pages=args.fx678_pages,
             ledger_path=args.ledger,
