@@ -13,6 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from crawl import multi_commodity_monitor as module
 
 
+def test_default_channels_exclude_duplicate_gold_forex_stream() -> None:
+    assert module.COMMODITY_CHANNELS == [
+        "commodity-channel",
+        "oil-channel",
+        "gold-channel",
+        "goldc-channel",
+    ]
+
+
 def test_save_to_json_uses_runtime_project_relative_output_dir(monkeypatch) -> None:
     assert module.save_to_json.__defaults__ == (None,)
 
@@ -130,6 +139,6 @@ def test_main_warns_when_polling_all_channels_too_aggressively(
     module.main()
 
     captured = capsys.readouterr()
-    assert "5 个频道" in captured.out
+    assert "4 个频道" in captured.out
     assert "30 秒" in captured.out
     assert "建议" in captured.out

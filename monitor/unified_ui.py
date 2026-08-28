@@ -28,6 +28,46 @@ from monitor.keyboard import KeyboardListener
 from monitor.manager import MonitorManager
 
 
+_CHANNEL_DISPLAY_NAMES = {
+    "global-channel": "全球",
+    "commodity-channel": "大宗商品",
+    "oil-channel": "原油",
+    "gold-channel": "黄金",
+    "goldc-channel": "黄金精选",
+    "forex-channel": "外汇",
+    "bond-channel": "债券",
+    "-1": "综合",
+    "19": "油脂油料",
+    "20": "钢矿",
+    "21": "煤炭",
+    "22": "油气",
+    "23": "贵金属",
+    "24": "有色",
+    "25": "化工",
+    "27": "糖棉果蛋",
+    "28": "谷物",
+    "29": "生猪",
+    "30": "宏观",
+    "31": "平衡表",
+    "32": "热图科普",
+    "56982": "外汇",
+    "56995": "期市要闻",
+    "1003": "黄金资讯",
+    "56990": "工业品",
+    "1005": "工业品",
+    "56996": "农产品",
+    "1006": "农产品",
+    "1002": "能源石化",
+    "1007": "能源石化",
+    "RSSMarketsMain": "WSJ 市场",
+    "socialeconomyfeed": "WSJ 经济",
+    "main": "OilPrice 主站",
+    "energy": "OilPrice 能源",
+    "fx678-futures-kx": "汇通网期货快讯",
+    "forex": "外汇",
+}
+
+
 class UnifiedMonitorUI:
     """统一监控控制台"""
 
@@ -233,7 +273,8 @@ class UnifiedMonitorUI:
                 table.add_row(str(item.get("time", "--")), str(item.get("title", "-")))
         elif isinstance(stats, dict) and stats:
             for channel, count in list(stats.items())[:8]:
-                table.add_row("统计", f"{channel}: {count}")
+                display_name = _CHANNEL_DISPLAY_NAMES.get(str(channel), str(channel))
+                table.add_row("统计", f"{display_name}: {count}")
         else:
             table.add_row("--", "暂无产出")
 
@@ -378,7 +419,10 @@ class UnifiedMonitorUI:
         stats = state.extra.get("channel_stats") or state.extra.get("stats")
         if not isinstance(stats, dict) or not stats:
             return None
-        pairs = [f"{channel}:{count}" for channel, count in stats.items()]
+        pairs = [
+            f"{_CHANNEL_DISPLAY_NAMES.get(str(channel), str(channel))}:{count}"
+            for channel, count in stats.items()
+        ]
         return self._join_values(pairs, limit=3)
 
     def _build_warning_level_and_detail(self, state: MonitorState) -> tuple[str, str]:

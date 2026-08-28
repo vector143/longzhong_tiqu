@@ -23,6 +23,44 @@ from typing import Any, Dict, List, Optional, Tuple
 from utils.time_utils import format_publish_time
 
 
+CLEANED_JSON_KEYS: Tuple[str, ...] = (
+    "cleaned_text",
+    "date",
+    "institution",
+    "title",
+    "period",
+    "category",
+    "researchers",
+    "content_type",
+    "source_json_path",
+    "content_digest",
+    "publish_time",
+    "source_url",
+    "article_id",
+)
+
+
+def validate_cleaned_payload(payload: Dict[str, Any]) -> None:
+    """校验 cleaned payload 的顶层键集合必须严格符合 13 键契约。"""
+    if not isinstance(payload, dict):
+        raise ValueError("cleaned payload 必须是对象")
+
+    expected_keys = set(CLEANED_JSON_KEYS)
+    actual_keys = set(payload)
+    missing_keys = sorted(expected_keys - actual_keys)
+    extra_keys = sorted(actual_keys - expected_keys)
+
+    if missing_keys or extra_keys:
+        details = []
+        if missing_keys:
+            details.append(f"缺少键: {', '.join(missing_keys)}")
+        if extra_keys:
+            details.append(f"额外键: {', '.join(extra_keys)}")
+        raise ValueError(
+            "cleaned payload 顶层键不符合 13 键契约；" + "；".join(details)
+        )
+
+
 @dataclass
 class ConversionResult:
     """转换结果"""
@@ -153,9 +191,7 @@ class CleanedConverter:
                 "article_id": str(article_dict.get("articleId") or ""),
             }
 
-            # 保留表格数据（如果有）
-            if tables:
-                cleaned_payload["tables"] = tables
+            validate_cleaned_payload(cleaned_payload)
 
             # 8. 生成文件名并处理重复
             filename = self._build_filename(date, institution, cleaned_title)

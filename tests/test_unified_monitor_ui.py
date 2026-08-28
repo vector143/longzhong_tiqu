@@ -189,8 +189,9 @@ def test_unified_ui_renders_schedule_backoff_and_channel_stats_summary() -> None
     assert "连续失败 2" in rendered
     assert "退避 10s" in rendered
     assert "频道统计" in rendered
-    assert "oil-channel:3" in rendered
-    assert "gold-channel:1" in rendered
+    assert "原油:3" in rendered
+    assert "黄金:1" in rendered
+    assert "oil-channel" not in rendered
 
 
 def test_unified_ui_renders_runtime_control_summary() -> None:

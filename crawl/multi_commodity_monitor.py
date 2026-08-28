@@ -6,7 +6,6 @@
 - commodity-channel (大宗商品)
 - oil-channel (原油)
 - gold-channel (黄金)
-- gold-forex-channel (黄金外汇)
 - goldc-channel (黄金C)
 
 支持单次抓取模式（--fetch）
@@ -31,7 +30,6 @@ COMMODITY_CHANNELS = [
     "commodity-channel",  # 大宗商品
     "oil-channel",  # 原油
     "gold-channel",  # 黄金
-    "gold-forex-channel",  # 黄金外汇
     "goldc-channel",  # 黄金C
 ]
 
@@ -102,9 +100,9 @@ def on_new_items(channel_name, items, output_dir: Optional[str] = None):
     if not items:
         return
 
-    print(f"\n{'='*60}")
+    print(f"\n{'=' * 60}")
     print(f"📰 [{channel_name}] 收到 {len(items)} 条新快讯")
-    print(f"{'='*60}")
+    print(f"{'=' * 60}")
 
     # 显示快讯摘要
     for i, item in enumerate(items, 1):
@@ -117,7 +115,7 @@ def on_new_items(channel_name, items, output_dir: Optional[str] = None):
     # 保存到文件
     print("\n💾 保存快讯...")
     save_to_json(items, output_dir=output_dir)
-    print(f"{'='*60}\n")
+    print(f"{'=' * 60}\n")
 
 
 def monitor_channel(

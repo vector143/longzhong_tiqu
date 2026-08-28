@@ -32,11 +32,16 @@ class WallStreetCNFormatter:
             标准化的JSON数据（与隆众资讯字段完全一致）
         """
         # 提取基础信息
-        article_id = str(item.get("id", ""))
+        raw_article_id = item.get("id")
+        if raw_article_id is None or (
+            isinstance(raw_article_id, str) and not raw_article_id.strip()
+        ):
+            raw_article_id = item.get("article_id")
+        article_id = str(raw_article_id).strip() if raw_article_id is not None else ""
         title = item.get("title", "") or f"快讯_{article_id}"
         content_text = item.get("content_text", "")
         publish_time = item.get("display_time_str", "")
-        url = item.get("url", "")
+        url = item.get("source_url") or item.get("url") or item.get("uri") or ""
         author_name = item.get("author_name", "")
         channels = item.get("channels", [])
         score = item.get("score", 1)
@@ -100,9 +105,11 @@ class WallStreetCNFormatter:
         if score >= 2:
             category = "重要快讯"
         elif channels:
-            # 使用第一个频道作为分类
-            first_channel = channels[0]
-            category = channel_map.get(first_channel, "全球快讯")
+            # global-channel 常排在首位，但更具体的频道应优先用于分类
+            for channel in channels:
+                if channel != "global-channel" and channel in channel_map:
+                    return channel_map[channel]
+            category = channel_map.get(channels[0], "全球快讯")
         else:
             category = "全球快讯"
 

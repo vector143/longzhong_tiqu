@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 import requests
 
@@ -19,17 +19,176 @@ logger = logging.getLogger(__name__)
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from monitor.adapter import MonitorAdapter, MonitorStatus
-from crawl.wallstreetcn import WallStreetCNLiveCrawler, WallStreetCNMonitor
-from crawl.investing_monitor import InvestingMonitor
-from crawl.jin10_crawler import Jin10Crawler
-from crawl.jin10_formatter import Jin10Formatter
+from monitor.adapter import MonitorAdapter, MonitorStatus  # noqa: E402
+from monitor.event_ingress import (  # noqa: E402
+    BatchReport,
+    EventCandidate,
+    EventIngress,
+    EventIngressError,
+)
+from crawl.wallstreetcn import (  # noqa: E402
+    WallStreetCNLiveCrawler,
+    WallStreetCNMonitor,
+)
+from crawl.wallstreetcn_formatter import WallStreetCNFormatter  # noqa: E402
+from crawl.investing_monitor import InvestingMonitor  # noqa: E402
+from crawl.jin10_crawler import Jin10Crawler  # noqa: E402
+from crawl.jin10_formatter import Jin10Formatter  # noqa: E402
+from crawl.qihuo_crawler import QihuoCrawler  # noqa: E402
+from crawl.qihuo_formatter import QihuoFormatter  # noqa: E402
+from crawl.sina_crawler import SinaCrawler  # noqa: E402
+from crawl.sina_formatter import SinaFormatter  # noqa: E402
+from crawl.oilprice_crawler import (  # noqa: E402
+    OilPriceCrawler,
+    OilPriceEnergyCrawler,
+)
+from crawl.oilprice_formatter import (  # noqa: E402
+    OilPriceEnergyFormatter,
+    OilPriceFormatter,
+)
+from crawl.wsj_crawler import WSJCrawler, WSJEconomyCrawler  # noqa: E402
+from crawl.wsj_formatter import WSJEconomyFormatter, WSJFormatter  # noqa: E402
+from crawl.fx678_crawler import Fx678Crawler, Fx678ForexCrawler  # noqa: E402
+from crawl.fx678_formatter import Fx678Formatter  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_WSJ_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+DEFAULT_EVENT_LEDGER_PATH = PROJECT_ROOT / "output" / "report" / "events.sqlite3"
 
 
-class WallStreetCNAdapter(MonitorAdapter):
+class EventAwareAdapter:
+    """一期来源共享的事件账本接入与会话统计 seam。"""
+
+    def _configure_event_ingress(
+        self,
+        *,
+        event_ingress: Optional[EventIngress] = None,
+        ledger_path: Optional[str] = None,
+    ) -> None:
+        self._event_ingress = event_ingress
+        self._owns_event_ingress = False
+        self.ledger_path = str(ledger_path or DEFAULT_EVENT_LEDGER_PATH)
+        self._state.extra.setdefault("channel_stats", {})
+        self._state.extra.setdefault("stream_stats", {})
+        self._state.extra["ledger_path"] = self.ledger_path
+        self._state.extra["ledger_healthy"] = event_ingress is not None
+
+    def _get_event_ingress(self) -> EventIngress:
+        if self._event_ingress is None:
+            self._event_ingress = EventIngress.open(
+                self.ledger_path,
+                self.output_dir,
+            )
+            self._owns_event_ingress = True
+        return self._event_ingress
+
+    def _close_event_ingress(self) -> None:
+        if self._event_ingress is not None and self._owns_event_ingress:
+            self._event_ingress.close()
+            self._event_ingress = None
+            self._owns_event_ingress = False
+
+    def ingest_observations(
+        self,
+        stream_id: str,
+        candidates: Iterable[EventCandidate],
+        *,
+        baseline: bool = False,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        """将一批 adapter 观察送入账本，并更新当前会话三类统计。"""
+
+        observations = list(candidates)
+        try:
+            report = self._get_event_ingress().accept(
+                stream_id,
+                observations,
+                baseline=baseline,
+                poll_complete=poll_complete,
+            )
+        except Exception as exc:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"事件账本失败: {exc}"
+            self._state.extra["ledger_healthy"] = False
+            if isinstance(exc, EventIngressError):
+                raise
+            raise EventIngressError(f"事件账本操作失败: {exc}") from exc
+
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            self._apply_ingress_report(stream_id, report)
+        else:
+            with lock:
+                self._apply_ingress_report(stream_id, report)
+        return report
+
+    def reconcile_pending(
+        self,
+        source_namespace: str,
+        stream_id: str,
+    ) -> BatchReport:
+        """在来源首次抓取前协调其 pending 物化，不制造采集流观察数。"""
+
+        try:
+            report = self._get_event_ingress().reconcile(
+                source_namespace=source_namespace
+            )
+        except Exception as exc:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"事件账本协调失败: {exc}"
+            self._state.extra["ledger_healthy"] = False
+            raise
+
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            self._apply_ingress_report(stream_id, report)
+        else:
+            with lock:
+                self._apply_ingress_report(stream_id, report)
+        if not report.committable:
+            self._state.status = MonitorStatus.ERROR
+            self._state.extra["ledger_healthy"] = False
+            if not report.errors:
+                self._state.last_error = (
+                    f"事件账本协调失败: {source_namespace} 仍有 "
+                    f"{report.pending_materializations} 个 pending 事件"
+                )
+        return report
+
+    def _apply_ingress_report(
+        self,
+        stream_id: str,
+        report: BatchReport,
+    ) -> None:
+        self._state.items_count = report.new_events
+        self._state.total_items += report.new_events
+        if report.stream_observations:
+            stream_stats = self._state.extra.setdefault("stream_stats", {})
+            stream_stats[stream_id] = stream_stats.get(stream_id, 0) + int(
+                report.stream_observations
+            )
+        channel_stats = self._state.extra.setdefault("channel_stats", {})
+        for event in report.events:
+            for channel in event.added_channels:
+                channel_stats[channel] = channel_stats.get(channel, 0) + 1
+        self._state.extra["skipped_invalid_identity"] = (
+            self._state.extra.get("skipped_invalid_identity", 0)
+            + report.skipped_invalid_identity
+        )
+        self._state.extra["skipped_invalid_content"] = (
+            self._state.extra.get("skipped_invalid_content", 0)
+            + report.skipped_invalid_content
+        )
+        self._state.extra["pending_materializations"] = report.pending_materializations
+        self._state.extra["ledger_healthy"] = (
+            not report.errors and report.pending_materializations == 0
+        )
+        if report.errors:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"事件账本失败: {report.errors[0]}"
+
+
+class WallStreetCNAdapter(EventAwareAdapter, MonitorAdapter):
     """华尔街见闻监控适配器"""
 
     def __init__(
@@ -38,12 +197,18 @@ class WallStreetCNAdapter(MonitorAdapter):
         interval: int = 30,
         important_only: bool = False,
         output_dir: Optional[str] = None,
+        ledger_path: Optional[str] = None,
+        event_ingress: Optional[EventIngress] = None,
     ):
         super().__init__(name="华尔街见闻")
         self.channels = channels
         self.interval = interval
         self.important_only = important_only
         self.output_dir = str(output_dir or DEFAULT_WSJ_OUTPUT_DIR)
+        self._configure_event_ingress(
+            event_ingress=event_ingress,
+            ledger_path=ledger_path,
+        )
         self._monitors = []
         self._state_lock = threading.Lock()
         self._run_now_generation = 0
@@ -105,6 +270,12 @@ class WallStreetCNAdapter(MonitorAdapter):
             }
             self._state.extra["recent_items"] = []
             self._state.extra["last_items"] = []
+            self._state.extra["channel_stats"] = {}
+            self._state.extra["stream_stats"] = {}
+            self._state.extra["skipped_invalid_identity"] = 0
+            self._state.extra["skipped_invalid_content"] = 0
+            self._state.extra["pending_materializations"] = 0
+            self._state.extra["ledger_healthy"] = self._event_ingress is not None
 
     def _after_stop(self) -> None:
         with self._state_lock:
@@ -112,6 +283,7 @@ class WallStreetCNAdapter(MonitorAdapter):
                 channel_state["status"] = "stopped"
                 channel_state["next_run_at"] = None
             self._sync_channel_aggregate_state()
+        self._close_event_ingress()
 
     def _sync_runtime_metadata(self) -> None:
         with self._state_lock:
@@ -319,9 +491,63 @@ class WallStreetCNAdapter(MonitorAdapter):
             self._run_now_generation += 1
             self._state.extra["next_run_at"] = datetime.now()
 
+    def ingest_items(
+        self,
+        channel: str,
+        items: Iterable[Dict[str, Any]],
+        *,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        """将 WSCN 一批原始快讯送入统一事件账本。
+
+        每个 WSCN 频道是独立采集流，但所有频道共用
+        ``wallstreetcn`` 命名空间，因此同一原站 ID 跨频道只物化一次。
+        ``stream_requires_baseline`` 让重启后的首轮能够处理基线之后的新
+        条目，同时保持新采集流的冷启动快照不落盘。
+        """
+
+        batch = list(items)
+        formatter = WallStreetCNFormatter()
+        candidates = []
+        for item in batch:
+            payload = formatter.format_to_standard(item)
+            source_channels = item.get("channels") or ()
+            if not isinstance(source_channels, (list, tuple, set)):
+                source_channels = (source_channels,)
+            candidates.append(
+                EventCandidate.from_source(
+                    "wallstreetcn",
+                    payload,
+                    stable_id=item.get("id") or payload.get("article_id"),
+                    source_url=payload.get("source_url"),
+                    source_channels=tuple(source_channels) + (channel,),
+                    file_prefix="WSCN",
+                )
+            )
+
+        stream_id = f"wallstreetcn:{channel}"
+        ingress = self._get_event_ingress()
+        return self.ingest_observations(
+            stream_id,
+            candidates,
+            baseline=ingress.stream_requires_baseline(stream_id),
+            poll_complete=poll_complete,
+        )
+
     def _run(self):
         """运行监控"""
-        from crawl.multi_commodity_monitor import save_to_json
+
+        try:
+            recovery = self.reconcile_pending(
+                "wallstreetcn",
+                "wallstreetcn:reconcile",
+            )
+            if not recovery.committable:
+                self._close_event_ingress()
+                return
+        except Exception:
+            self._close_event_ingress()
+            return
 
         def monitor_channel(channel):
             """监控单个频道"""
@@ -333,28 +559,53 @@ class WallStreetCNAdapter(MonitorAdapter):
                 important_only=self.important_only,
             )
 
-            def callback(items):
-                self._on_new_items(channel, items)
+            def callback(items, poll_complete=True):
+                report = self.ingest_items(
+                    channel,
+                    items,
+                    poll_complete=poll_complete,
+                )
+                if report.errors or not report.committable:
+                    raise EventIngressError(
+                        report.errors[0]
+                        if report.errors
+                        else f"WSCN {channel} 事件账本批次未提交"
+                    )
                 if items:
-                    save_to_json(items, self.output_dir)
+                    recent_items = [
+                        {
+                            "title": item.get("title", "")[:50],
+                            "time": item.get("display_time_str", ""),
+                        }
+                        for item in items[:5]
+                    ]
+                    with self._state_lock:
+                        self._state.extra["last_channel"] = channel
+                        self._state.extra["last_items"] = recent_items
+                        self._state.extra["recent_items"] = recent_items
+                return report
 
             self._monitors.append(monitor)
 
             # 初始化，获取基线
             try:
-                initial_items = crawler.fetch_incremental(
+                initial_fetch = crawler.fetch_incremental_with_meta(
                     channel=channel,
                     limit=10,
                     important_only=self.important_only,
                 )
+                initial_items = initial_fetch.items
 
-                if initial_items:
-                    # 安全获取最大ID
+                # 即使当前快照为空，也要登记 stream baseline；否则下一轮
+                # 会被误判为首次启用并丢失正常轮询语义。
+                initial_report = callback(
+                    initial_items,
+                    poll_complete=initial_fetch.complete,
+                )
+                if initial_report.committable:
                     ids = [item["id"] for item in initial_items if item.get("id")]
                     if ids:
                         monitor.last_id = max(ids)
-                        # 首次也触发回调，让用户看到初始数据
-                        callback(initial_items)
             except Exception as e:
                 self._state.status = MonitorStatus.ERROR
                 self._state.last_error = f"初始化失败: {e}"
@@ -387,10 +638,9 @@ class WallStreetCNAdapter(MonitorAdapter):
                         poll_complete,
                     )
 
-                    if callback_items:
-                        callback(callback_items)
+                    report = callback(callback_items, poll_complete=poll_complete)
 
-                    if new_items and poll_complete:
+                    if new_items and poll_complete and report.committable:
                         ids = [item["id"] for item in new_items if item.get("id")]
                         if ids:
                             monitor.last_id = max(ids)
@@ -400,7 +650,7 @@ class WallStreetCNAdapter(MonitorAdapter):
                         channel=channel,
                         started_at=started_at,
                         finished_at=finished_at,
-                        new_count=len(callback_items),
+                        new_count=report.new_events,
                         next_run_at=finished_at + timedelta(seconds=self.interval),
                     )
 
@@ -439,6 +689,7 @@ class WallStreetCNAdapter(MonitorAdapter):
         # 等待所有线程结束
         for t in threads:
             t.join(timeout=5)
+        self._close_event_ingress()
 
 
 class InvestingAdapter(MonitorAdapter):
@@ -932,6 +1183,168 @@ class Jin10Adapter(MonitorAdapter):
 DEFAULT_PPI100_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
 
 
+DEFAULT_QIHUO_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
+class QihuoAdapter(EventAwareAdapter, MonitorAdapter):
+    """金十期货监控适配器"""
+
+    def __init__(
+        self,
+        interval: int = 60,
+        include_channels: tuple = (-1, 19, 20, 22, 23, 24, 25, 29, 31, 32),
+        output_dir: Optional[str] = None,
+        ledger_path: Optional[str] = None,
+        event_ingress: Optional[EventIngress] = None,
+    ):
+        super().__init__(name="金十期货")
+        self.interval = interval
+        self.include_channels = include_channels
+        self.output_dir = str(output_dir or DEFAULT_QIHUO_OUTPUT_DIR)
+        self._configure_event_ingress(
+            event_ingress=event_ingress,
+            ledger_path=ledger_path,
+        )
+        self._configure_runtime_metadata(
+            mode="single-loop",
+            worker_count=1,
+        )
+        self._state.extra["interval"] = interval
+        self._state.extra["interval_unit"] = "seconds"
+        self._state.extra["channels"] = list(include_channels)
+        self._state.extra["output_dir"] = self.output_dir
+        self._state.extra["total_fetched"] = 0
+        self._state.extra["last_id"] = None
+        self._idle_rounds = 0
+
+    def ingest_flash(
+        self,
+        crawler,
+        formatter: QihuoFormatter,
+        items: Iterable[Dict[str, Any]],
+        *,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        """将一个 staged 金十期货批次提交到账本后再确认水位。"""
+
+        batch = list(items)
+        try:
+            candidates = []
+            for item in batch:
+                payload = formatter.format_flash(item)
+                raw_channels = item.get("channel") or ()
+                if not isinstance(raw_channels, (list, tuple, set)):
+                    raw_channels = (raw_channels,)
+                candidates.append(
+                    EventCandidate.from_source(
+                        "jin10_qihuo",
+                        payload,
+                        stable_id=item.get("id"),
+                        source_url=payload.get("source_url"),
+                        source_channels=tuple(str(value) for value in raw_channels),
+                        media=item.get("media_refs") or (),
+                        file_prefix="QIHUO",
+                    )
+                )
+            stream_id = "jin10_qihuo:flash"
+            ingress = self._get_event_ingress()
+            report = self.ingest_observations(
+                stream_id,
+                candidates,
+                baseline=ingress.stream_requires_baseline(stream_id),
+                poll_complete=poll_complete,
+            )
+        except Exception:
+            crawler.release(batch)
+            raise
+        if report.committable:
+            crawler.ack(batch)
+        else:
+            crawler.release(batch)
+        return report
+
+    def _run(self):
+        crawler = QihuoCrawler(
+            include_channels=self.include_channels,
+            skip_vip=True,
+        )
+        formatter = QihuoFormatter()
+
+        try:
+            recovery = self.reconcile_pending(
+                "jin10_qihuo",
+                "jin10_qihuo:flash",
+            )
+            if not recovery.committable:
+                raise EventIngressError("pending 事件协调未完成")
+            initial_items = crawler.init_flash_baseline()
+            initial_report = self.ingest_flash(
+                crawler,
+                formatter,
+                initial_items,
+                poll_complete=getattr(crawler, "last_poll_complete", True),
+            )
+            if not initial_report.committable:
+                raise EventIngressError("启动基线未完成")
+            self._state.extra["last_id"] = crawler.last_id
+        except Exception as e:
+            self._state.status = MonitorStatus.ERROR
+            self._state.last_error = f"金十期货初始化失败: {e}"
+            self._close_event_ingress()
+            return
+
+        try:
+            while not self.should_stop():
+                if not self.wait_if_paused():
+                    break
+
+                try:
+                    new_items = crawler.fetch_latest_flash()
+                    report = self.ingest_flash(
+                        crawler,
+                        formatter,
+                        new_items,
+                        poll_complete=getattr(crawler, "last_poll_complete", True),
+                    )
+
+                    finished_at = datetime.now()
+                    self._state.extra["total_fetched"] = crawler.total_fetched
+                    self._state.extra["last_id"] = crawler.last_id
+                    self._state.last_run = finished_at
+                    if report.committable:
+                        self._state.last_error = None
+
+                    if report.new_events > 0:
+                        self._idle_rounds = 0
+                    else:
+                        self._idle_rounds += 1
+
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=self._compute_wait()
+                    )
+
+                except Exception as e:
+                    self._idle_rounds = 0
+                    finished_at = datetime.now()
+                    self._state.last_error = f"金十期货轮询失败: {e}"
+                    self._state.items_count = 0
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=10
+                    )
+
+                if not self.wait_interval(self._compute_wait()):
+                    break
+        finally:
+            self._close_event_ingress()
+
+    def _compute_wait(self) -> int:
+        if self._idle_rounds == 0:
+            return self.interval
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 600)
+
+
+DEFAULT_PPI100_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
+
 class PPI100Adapter(MonitorAdapter):
     """生意社监控适配器"""
 
@@ -1298,3 +1711,492 @@ class QHRBAdapter(MonitorAdapter):
             except Exception:
                 time.sleep(2)
         return None
+
+
+DEFAULT_SINA_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
+class SinaAdapter(EventAwareAdapter, MonitorAdapter):
+    """新浪财经期货监控适配器"""
+
+    def __init__(
+        self,
+        interval: int = 300,
+        include_channels: tuple = (
+            56982,
+            56995,
+            1003,
+            56990,
+            1005,
+            56996,
+            1006,
+            1002,
+            1007,
+        ),
+        output_dir: Optional[str] = None,
+        ledger_path: Optional[str] = None,
+        event_ingress: Optional[EventIngress] = None,
+    ):
+        super().__init__(name="新浪财经")
+        self.interval = interval
+        self.include_channels = include_channels
+        self.output_dir = str(output_dir or DEFAULT_SINA_OUTPUT_DIR)
+        self._configure_event_ingress(
+            event_ingress=event_ingress,
+            ledger_path=ledger_path,
+        )
+        self._configure_runtime_metadata(
+            mode="single-loop",
+            worker_count=1,
+        )
+        self._state.extra["interval"] = interval
+        self._state.extra["interval_unit"] = "seconds"
+        self._state.extra["channels"] = list(include_channels)
+        self._state.extra["output_dir"] = self.output_dir
+        self._state.extra["total_fetched"] = 0
+        self._idle_rounds = 0
+
+    def ingest_channel(
+        self,
+        formatter: SinaFormatter,
+        channel_id: int,
+        articles: Iterable[Dict[str, Any]],
+        *,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        """提交新浪单频道正文，保持频道自身的持久启动基线。"""
+
+        batch = list(articles)
+        candidates = []
+        for article in batch:
+            payload = formatter.format_article(article)
+            channel = str(article.get("channel_cid") or "").strip()
+            candidates.append(
+                EventCandidate.from_source(
+                    "sina",
+                    payload,
+                    stable_id=article.get("article_id"),
+                    source_url=article.get("url") or payload.get("source_url"),
+                    source_channels=(channel,) if channel else (),
+                    file_prefix="SINA",
+                )
+            )
+
+        stream_id = f"sina:{channel_id}"
+        ingress = self._get_event_ingress()
+        return self.ingest_observations(
+            stream_id,
+            candidates,
+            baseline=ingress.stream_requires_baseline(stream_id),
+            poll_complete=poll_complete,
+        )
+
+    def _run(self):
+        crawler = SinaCrawler()
+        formatter = SinaFormatter()
+
+        seen_ids_by_channel: Dict[int, Set[str]] = {
+            cid: set() for cid in self.include_channels
+        }
+
+        try:
+            recovery = self.reconcile_pending("sina", "sina:reconcile")
+            if not recovery.committable:
+                raise EventIngressError("pending 事件协调未完成")
+            while not self.should_stop():
+                if not self.wait_if_paused():
+                    break
+
+                try:
+                    round_new = 0
+                    for cid in self.include_channels:
+                        try:
+                            seen_ids = seen_ids_by_channel.setdefault(cid, set())
+                            list_items = crawler.fetch_list(
+                                cid=cid,
+                                max_articles=200,
+                                seen_ids=seen_ids,
+                            )
+                            attempted_ids = {
+                                str(item["article_id"])
+                                for item in list_items
+                                if item.get("article_id")
+                            }
+                            articles = crawler.fetch_channel(
+                                cid=cid,
+                                max_articles=200,
+                                seen_ids=seen_ids,
+                                list_items=list_items,
+                            )
+                            report = self.ingest_channel(
+                                formatter,
+                                cid,
+                                articles,
+                                poll_complete=getattr(
+                                    crawler,
+                                    "last_fetch_complete",
+                                    True,
+                                ),
+                            )
+                            if report.committable:
+                                seen_ids.update(attempted_ids)
+                            round_new += report.new_events
+                        except Exception as exc:
+                            logger.warning("新浪财经频道 %s 轮询失败: %s", cid, exc)
+
+                    self._state.extra["total_fetched"] = len(
+                        set().union(*seen_ids_by_channel.values())
+                    )
+                    self._state.items_count = round_new
+                    if round_new > 0:
+                        self._idle_rounds = 0
+                    else:
+                        self._idle_rounds += 1
+
+                    finished_at = datetime.now()
+                    self._state.last_run = finished_at
+                    if self._state.extra.get("ledger_healthy"):
+                        self._state.last_error = None
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=self._compute_wait()
+                    )
+
+                except Exception as e:
+                    self._idle_rounds = 0
+                    finished_at = datetime.now()
+                    self._state.last_error = f"新浪财经轮询失败: {e}"
+                    self._state.items_count = 0
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=10
+                    )
+
+                if not self.wait_interval(self._compute_wait()):
+                    break
+        finally:
+            self._close_event_ingress()
+
+    def _compute_wait(self) -> int:
+        if self._idle_rounds == 0:
+            return self.interval
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 600)
+
+
+# ------------------------------------------------------------------
+# 通用 RSS 适配器基类（OilPrice.com / WSJ）
+# ------------------------------------------------------------------
+DEFAULT_RSS_OUTPUT_DIR = PROJECT_ROOT / "output" / "report" / "cleaned"
+
+
+class RssBasedAdapter(EventAwareAdapter, MonitorAdapter):
+    """基于 RSS 的国际新闻监控适配器基类"""
+
+    name: str = "RSS"
+    crawler_class = None
+    formatter_class = None
+    filename_prefix: str = "RSS"
+    event_source_namespace: Optional[str] = None
+    event_stream: Optional[str] = None
+    event_institution: Optional[str] = None
+
+    def __init__(
+        self,
+        interval: int = 300,
+        output_dir: Optional[str] = None,
+        proxy: Optional[str] = None,
+        ledger_path: Optional[str] = None,
+        event_ingress: Optional[EventIngress] = None,
+    ):
+        super().__init__(name=self.name)
+        self.interval = interval
+        self.output_dir = str(output_dir or DEFAULT_RSS_OUTPUT_DIR)
+        self.proxy = proxy
+        self._configure_event_ingress(
+            event_ingress=event_ingress,
+            ledger_path=ledger_path,
+        )
+        self._configure_runtime_metadata(
+            mode="single-loop",
+            worker_count=1,
+        )
+        self._state.extra["interval"] = interval
+        self._state.extra["interval_unit"] = "seconds"
+        self._state.extra["output_dir"] = self.output_dir
+        self._state.extra["total_fetched"] = 0
+        self._idle_rounds = 0
+
+    def _build_crawler(self):
+        return self.crawler_class(proxy=self.proxy)
+
+    def ingest_articles(
+        self,
+        crawler,
+        formatter,
+        articles: Iterable[Dict[str, Any]],
+        *,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        """格式化并提交一个 staged RSS/正文批次。"""
+
+        batch = list(articles)
+        try:
+            formatted = formatter.format_batch(batch)
+            if self.event_institution:
+                formatted = [
+                    {**payload, "institution": self.event_institution}
+                    for payload in formatted
+                ]
+            candidates = [
+                EventCandidate.from_source(
+                    self.event_source_namespace or self.name,
+                    payload,
+                    stable_id=(raw.get("guid") or raw.get("article_id")),
+                    source_url=raw.get("source_url"),
+                    source_channels=(
+                        raw.get("feed") or self.event_stream or self.name,
+                    ),
+                    file_prefix=self.filename_prefix,
+                )
+                for raw, payload in zip(batch, formatted)
+            ]
+            stream_id = self.event_stream or self.name
+            ingress = self._get_event_ingress()
+            report = self.ingest_observations(
+                stream_id,
+                candidates,
+                # EventIngress treats a repeated baseline request as a
+                # deliberate no-op.  Query the durable stream state so a
+                # restart can process items that arrived after the original
+                # baseline while a genuinely new stream still gets the
+                # startup-snapshot semantics.
+                baseline=ingress.stream_requires_baseline(stream_id),
+                poll_complete=poll_complete,
+            )
+        except Exception:
+            crawler.release(batch)
+            raise
+
+        if report.committable:
+            crawler.ack(batch)
+        else:
+            crawler.release(batch)
+        return report
+
+    def _run(self):
+        crawler = self._build_crawler()
+        formatter = self.formatter_class()
+
+        output_path = Path(self.output_dir)
+        output_path.mkdir(parents=True, exist_ok=True)
+
+        try:
+            if self.event_source_namespace is not None:
+                try:
+                    recovery = self.reconcile_pending(
+                        self.event_source_namespace,
+                        self.event_stream or self.name,
+                    )
+                    if not recovery.committable:
+                        raise EventIngressError("pending 事件协调未完成")
+                except Exception as exc:
+                    self._state.status = MonitorStatus.ERROR
+                    self._state.last_error = f"{self.name} 初始化失败: {exc}"
+                    return
+
+            while not self.should_stop():
+                if not self.wait_if_paused():
+                    break
+
+                try:
+                    articles = crawler.fetch_latest()
+
+                    saved_count = 0
+                    formatted_items: List[Dict[str, Any]] = []
+                    if self.event_source_namespace is not None:
+                        report = self.ingest_articles(
+                            crawler,
+                            formatter,
+                            articles,
+                            poll_complete=getattr(crawler, "last_poll_complete", True),
+                        )
+                        saved_count = report.new_events
+                        formatted_items = formatter.format_batch(articles)
+                    elif articles:
+                        formatted_items = formatter.format_batch(articles)
+                        for standard_data in formatted_items:
+                            try:
+                                self._save_item(standard_data, output_path)
+                                saved_count += 1
+                            except Exception as e:
+                                logger.warning("%s 保存单条失败: %s", self.name, e)
+
+                    if self.event_source_namespace is None:
+                        self._state.items_count = saved_count
+                        self._state.total_items += saved_count
+                    self._state.extra["total_fetched"] = crawler.seen_count
+                    if hasattr(crawler, "skipped_counts"):
+                        self._state.extra["source_skipped"] = dict(
+                            crawler.skipped_counts
+                        )
+
+                    if saved_count > 0:
+                        self._idle_rounds = 0
+                        recent = [
+                            {"title": fd["title"], "time": fd["publish_time"]}
+                            for fd in formatted_items[:5]
+                        ]
+                        self._state.extra["last_items"] = recent
+                        self._state.extra["recent_items"] = recent
+                    else:
+                        self._idle_rounds += 1
+
+                    finished_at = datetime.now()
+                    self._state.last_run = finished_at
+                    if self.event_source_namespace is None or report.committable:
+                        self._state.last_error = None
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=self._compute_wait()
+                    )
+
+                except Exception as e:
+                    self._idle_rounds = 0
+                    finished_at = datetime.now()
+                    self._state.last_error = f"{self.name} 轮询失败: {e}"
+                    self._state.items_count = 0
+                    self._state.extra["next_run_at"] = finished_at + timedelta(
+                        seconds=10
+                    )
+
+                if not self.wait_interval(self._compute_wait()):
+                    break
+        finally:
+            self._close_event_ingress()
+
+    def _compute_wait(self) -> int:
+        if self._idle_rounds == 0:
+            return self.interval
+        return min(self.interval * (2 ** min(self._idle_rounds, 4)), 600)
+
+    def _save_item(self, standard_data: dict, output_path: Path) -> None:
+        article_id = standard_data.get("article_id", "unknown")
+        date_str = standard_data.get("date", "").replace("-", "")
+        if not date_str:
+            date_str = datetime.now().strftime("%Y%m%d")
+        filename = f"{self.filename_prefix}_{date_str}_{article_id}.json"
+        filepath = output_path / filename
+        if filepath.exists():
+            return
+        with open(filepath, "w", encoding="utf-8") as f:
+            json.dump(standard_data, f, ensure_ascii=False, indent=2)
+
+
+class OilPriceAdapter(RssBasedAdapter):
+    """OilPrice.com 监控适配器"""
+
+    name = "OilPrice main"
+    crawler_class = OilPriceCrawler
+    formatter_class = OilPriceFormatter
+    filename_prefix = "OILPRICE_MAIN"
+    event_source_namespace = "oilprice"
+    event_stream = "oilprice:main"
+    event_institution = "OilPrice.com"
+
+
+class OilPriceEnergyAdapter(RssBasedAdapter):
+    """OilPrice.com Energy 监控适配器。"""
+
+    name = "OilPrice Energy"
+    crawler_class = OilPriceEnergyCrawler
+    formatter_class = OilPriceEnergyFormatter
+    filename_prefix = "OILPRICE_ENERGY"
+    event_source_namespace = "oilprice"
+    event_stream = "oilprice:energy"
+    event_institution = "OilPrice.com"
+
+
+class WSJAdapter(RssBasedAdapter):
+    """WSJ Markets RSS 监控适配器"""
+
+    name = "WSJ Markets"
+    crawler_class = WSJCrawler
+    formatter_class = WSJFormatter
+    filename_prefix = "WSJ_MARKETS"
+    event_source_namespace = "wsj"
+    event_stream = "wsj:markets"
+    event_institution = "WSJ"
+
+
+class WSJEconomyAdapter(RssBasedAdapter):
+    """WSJ Economy RSS 监控适配器。"""
+
+    name = "WSJ Economy"
+    crawler_class = WSJEconomyCrawler
+    formatter_class = WSJEconomyFormatter
+    filename_prefix = "WSJ_ECONOMY"
+    event_source_namespace = "wsj"
+    event_stream = "wsj:economy"
+    event_institution = "WSJ"
+
+
+class Fx678Adapter(RssBasedAdapter):
+    """汇通网 FX678 期货快讯监控适配器"""
+
+    name = "汇通网期货快讯"
+    crawler_class = Fx678Crawler
+    formatter_class = Fx678Formatter
+    filename_prefix = "FX678_FUTURES"
+    event_source_namespace = "fx678-futures"
+    event_stream = "fx678-futures-kx"
+
+    def __init__(self, *args, pages: int = 1, **kwargs):
+        self.pages = pages
+        super().__init__(*args, **kwargs)
+
+    def _build_crawler(self):
+        return self.crawler_class(proxy=self.proxy, pages=self.pages)
+
+
+class Fx678ForexAdapter(Fx678Adapter):
+    """汇通网外汇正文独立监控适配器。"""
+
+    name = "汇通网外汇正文"
+    crawler_class = Fx678ForexCrawler
+    filename_prefix = "FX678_FOREX"
+    event_source_namespace = "fx678-news"
+    event_stream = "fx678-news-forex"
+
+    def ingest_articles(
+        self,
+        crawler,
+        formatter,
+        articles: Iterable[Dict[str, Any]],
+        *,
+        poll_complete: bool = True,
+    ) -> BatchReport:
+        batch = list(articles)
+        try:
+            formatted = [formatter.format_forex_article(item) for item in batch]
+            candidates = [
+                EventCandidate.from_source(
+                    self.event_source_namespace,
+                    payload,
+                    stable_id=raw.get("article_id"),
+                    source_url=raw.get("source_url"),
+                    source_channels=(raw.get("channel") or "forex",),
+                    file_prefix=self.filename_prefix,
+                )
+                for raw, payload in zip(batch, formatted)
+            ]
+            ingress = self._get_event_ingress()
+            report = self.ingest_observations(
+                self.event_stream,
+                candidates,
+                baseline=ingress.stream_requires_baseline(self.event_stream),
+                poll_complete=poll_complete,
+            )
+        except Exception:
+            crawler.release(batch)
+            raise
+        if report.committable:
+            crawler.ack(batch)
+        else:
+            crawler.release(batch)
+        return report

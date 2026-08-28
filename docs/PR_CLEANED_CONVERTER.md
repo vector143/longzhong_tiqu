@@ -67,7 +67,7 @@
 
 ```json
 {
-  "cleaned_text": "# 聚焦石化行业稳增长方向\n\n导语：国家工信部今年发布的...\n\n## 表格 1\n| 列1 | 列2 |\n| --- | --- |\n| 数据1 | 数据2 |",
+  "cleaned_text": "# 聚焦石化行业稳增长方向\n\n导语：国家工信部今年发布的...\n\n## 表格 1\n【数据1】行情如下：列2为 数据2。",
   "date": "2025-12-19",
   "institution": "隆众资讯",
   "title": "聚焦石化行业稳增长方向",
@@ -79,10 +79,11 @@
   "content_digest": "3b7901a5c1d5e8f2...(40字符SHA1)",
   "publish_time": "2025-12-19 11:22:45",
   "source_url": "https://www.oilchem.net/...",
-  "article_id": "33094861",
-  "tables": [[["列1", "列2"], ["数据1", "数据2"]]]
+  "article_id": "33094861"
 }
 ```
+
+cleaned JSON 顶层键必须且恰好是以上 13 个键。表格数据会以可读的 Markdown 正文片段写入 `cleaned_text`；结构化原值仍保留在 `source_json_path` 指向的原始 JSON 中，不再写入 cleaned 顶层 `tables`。
 
 ### 3.3 字段映射规则
 
@@ -101,7 +102,6 @@
 | `publish_time` | publishTime | 原样保留（秒级） |
 | `source_url` | url | 原样保留 |
 | `article_id` | articleId | 原样保留 |
-| `tables` | tables | 原样保留 |
 
 ---
 
@@ -227,12 +227,19 @@ if 'json' in output_formats:
 **文件**: `convert/__init__.py`
 
 ```python
-from .cleaned_converter import CleanedConverter, ConversionResult
+from .cleaned_converter import (
+    CLEANED_JSON_KEYS,
+    CleanedConverter,
+    ConversionResult,
+    validate_cleaned_payload,
+)
 
 __all__ = [
     "AsyncFormatConverter",
+    "CLEANED_JSON_KEYS",
     "CleanedConverter",
     "ConversionResult",
+    "validate_cleaned_payload",
     ...
 ]
 ```

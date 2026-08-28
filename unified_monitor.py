@@ -14,6 +14,8 @@ import argparse
 import signal
 import sys
 from pathlib import Path
+from typing import Any, Mapping, Optional
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -25,11 +27,54 @@ from monitor.adapters import (
     Jin10Adapter,
     PPI100Adapter,
     QHRBAdapter,
+    QihuoAdapter,
+    SinaAdapter,
+    OilPriceAdapter,
+    WSJAdapter,
+    Fx678Adapter,
+    Fx678ForexAdapter,
+    OilPriceEnergyAdapter,
+    WSJEconomyAdapter,
 )
 from monitor.unified_ui import UnifiedMonitorUI
+from monitor.event_ingress import EventIngress, EventIngressError
 
 
-def parse_args():
+DEFAULT_EVENT_LEDGER_PATH = (
+    Path(__file__).resolve().parent / "output" / "report" / "events.sqlite3"
+)
+
+PHASE_ONE_HISTORICAL_NAMESPACES = {
+    "华尔街见闻": "wallstreetcn",
+    "WSJ Markets": "wsj",
+    "WSJ Economy": "wsj",
+    "WSJ": "wsj",
+    "金十期货": "jin10_qihuo",
+    "新浪财经": "sina",
+    "OilPrice.com": "oilprice",
+    "OilPrice.com Energy": "oilprice",
+}
+
+
+def _phase_one_historical_namespace(
+    _path: Path,
+    payload: Mapping[str, Any],
+) -> Optional[str]:
+    """按显式来源元数据解析历史 namespace，不从文件名猜测。"""
+
+    institution = str(payload.get("institution") or "").strip()
+    if institution != "汇通网":
+        return PHASE_ONE_HISTORICAL_NAMESPACES.get(institution)
+
+    hostname = (urlsplit(str(payload.get("source_url") or "")).hostname or "").lower()
+    if hostname == "futures.fx678.com":
+        return "fx678-futures"
+    if hostname == "news.fx678.com":
+        return "fx678-news"
+    return None
+
+
+def parse_args(argv=None):
     """解析命令行参数"""
     parser = argparse.ArgumentParser(
         description="统一监控系统 - 集成隆众/华尔街见闻/Investing.com/金十数据/生意社/期货日报",
@@ -42,7 +87,7 @@ def parse_args():
   # 启用隆众并自定义关键词
   python unified_monitor.py --enable-lz --lz-keywords "原油,甲醇,PTA"
 
-  # 自定义华尔街见闻频道（默认6个：全球/大宗商品/原油/黄金）
+  # 自定义华尔街见闻频道（默认7个，含外汇与债券）
   python unified_monitor.py --wsj-channels commodity-channel oil-channel
 
   # 自定义 Investing 代理
@@ -101,10 +146,11 @@ def parse_args():
             "commodity-channel",
             "oil-channel",
             "gold-channel",
-            "gold-forex-channel",
             "goldc-channel",
+            "forex-channel",
+            "bond-channel",
         ],
-        help="华尔街见闻频道列表（默认排除股市相关频道）",
+        help="华尔街见闻频道列表",
     )
     parser.add_argument(
         "--wsj-interval",
@@ -197,6 +243,56 @@ def parse_args():
         help="禁用金十数据监控",
     )
 
+    # 金十期货配置
+    parser.add_argument(
+        "--qihuo-interval",
+        type=int,
+        default=60,
+        help="金十期货轮询间隔（秒），默认 60",
+    )
+    parser.add_argument(
+        "--qihuo-channels",
+        nargs="+",
+        type=int,
+        default=[-1, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32],
+        help="金十期货频道（-1=综合 19=油脂油料 20=钢矿 21=煤炭 22=油气 23=贵金属 24=有色 25=化工 27=糖棉果蛋 28=谷物 29=生猪 30=宏观 31=平衡表 32=热图科普）",
+    )
+    parser.add_argument(
+        "--enable-qihuo",
+        action="store_true",
+        help="显式启用金十期货监控（已默认启用，可省略）",
+    )
+    parser.add_argument(
+        "--disable-qihuo",
+        action="store_true",
+        help="禁用金十期货监控",
+    )
+
+    # 新浪财经期货配置
+    parser.add_argument(
+        "--sina-interval",
+        type=int,
+        default=300,
+        help="新浪财经期货轮询间隔（秒），默认 300",
+    )
+    parser.add_argument(
+        "--sina-channels",
+        nargs="+",
+        type=int,
+        default=[56982, 56995, 1003, 56990, 1005, 56996, 1006, 1002, 1007],
+        help="新浪财经频道（56982=外汇 56995=期市要闻 1003=黄金资讯 56990/1005=工业品 56996/1006=农产品 1002/1007=能源石化），默认全部",
+    )
+    parser.add_argument(
+        "--enable-sina",
+        action="store_true",
+        help="启用新浪财经期货监控（已默认启用，可省略）",
+    )
+    parser.add_argument(
+        "--disable-sina",
+        action="store_true",
+        help="禁用新浪财经期货监控",
+    )
+
     # 生意社配置
     parser.add_argument(
         "--ppi100-interval",
@@ -248,6 +344,98 @@ def parse_args():
         help="禁用期货日报监控",
     )
 
+    # OilPrice.com 与 WSJ RSS 配置
+    parser.add_argument(
+        "--oilprice-interval",
+        type=int,
+        default=300,
+        help="OilPrice.com 轮询间隔（秒），默认 300",
+    )
+    parser.add_argument(
+        "--disable-oilprice",
+        action="store_true",
+        help="禁用 OilPrice.com 监控",
+    )
+    parser.add_argument(
+        "--wsj-markets-interval",
+        type=int,
+        default=300,
+        help="WSJ Markets RSS 轮询间隔（秒），默认 300",
+    )
+    parser.add_argument(
+        "--disable-wsj-markets",
+        action="store_true",
+        help="禁用 WSJ Markets RSS 监控",
+    )
+    parser.add_argument(
+        "--wsj-economy-interval",
+        type=int,
+        default=300,
+        help="WSJ Economy RSS 轮询间隔（秒），默认 300",
+    )
+    parser.add_argument(
+        "--disable-wsj-economy",
+        action="store_true",
+        help="禁用 WSJ Economy RSS 监控",
+    )
+    parser.add_argument(
+        "--oilprice-energy-interval",
+        type=int,
+        default=300,
+        help="OilPrice Energy RSS 轮询间隔（秒），默认 300",
+    )
+    parser.add_argument(
+        "--disable-oilprice-energy",
+        action="store_true",
+        help="禁用 OilPrice Energy RSS 监控",
+    )
+
+    # 汇通网 FX678 期货快讯配置
+    parser.add_argument(
+        "--fx678-interval",
+        type=int,
+        default=60,
+        help="汇通网 FX678 轮询间隔（秒），默认 60",
+    )
+    parser.add_argument(
+        "--fx678-pages",
+        type=int,
+        default=1,
+        help="汇通网 FX678 每次抓取页数，默认 1",
+    )
+    parser.add_argument(
+        "--disable-fx678",
+        action="store_true",
+        help="禁用汇通网 FX678 监控",
+    )
+    parser.add_argument(
+        "--fx678-forex-interval",
+        type=int,
+        default=60,
+        help="汇通网外汇正文轮询间隔（秒），默认 60",
+    )
+    parser.add_argument(
+        "--disable-fx678-forex",
+        action="store_true",
+        help="禁用汇通网外汇正文监控",
+    )
+
+    parser.add_argument(
+        "--rss-proxy",
+        type=str,
+        default="http://127.0.0.1:12450",
+        help="国际 RSS 源代理地址，如 http://127.0.0.1:12450",
+    )
+
+    parser.add_argument(
+        "--ledger",
+        "--event-ledger",
+        dest="ledger",
+        type=str,
+        default=str(DEFAULT_EVENT_LEDGER_PATH),
+        help="一期来源事件账本路径（需先运行 bootstrap）",
+    )
+
     # UI 配置
     parser.add_argument(
         "--refresh-rate",
@@ -256,12 +444,55 @@ def parse_args():
         help="UI 刷新间隔（秒），默认 0.5 秒（2 FPS）",
     )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main():
+def _bootstrap_command(argv) -> int:
+    """显式只读历史 bootstrap；不创建 manager，也不启动任何采集线程。"""
+
+    parser = argparse.ArgumentParser(
+        prog="unified_monitor.py bootstrap",
+        description="只读扫描历史 cleaned 并创建一期事件账本",
+    )
+    parser.add_argument(
+        "--ledger",
+        required=True,
+        type=str,
+        help="要创建的 SQLite 事件账本路径",
+    )
+    parser.add_argument(
+        "--cleaned-root",
+        required=True,
+        type=str,
+        help="历史 cleaned 根目录（只读扫描）",
+    )
+    args = parser.parse_args(argv)
+    try:
+        report = EventIngress.bootstrap(
+            args.ledger,
+            args.cleaned_root,
+            source_mapping=_phase_one_historical_namespace,
+        )
+    except EventIngressError as exc:
+        print(f"❌ bootstrap 失败: {exc}")
+        return 1
+
+    print(
+        "✅ bootstrap 完成: "
+        f"扫描 {report.files_scanned}，播种 {report.events_seeded}，"
+        f"重复 {report.duplicates}，跳过文件 {report.skipped_files}，"
+        f"跳过无效身份 {report.skipped_invalid_identity}"
+    )
+    print(f"账本: {report.ledger_path}")
+    return 0
+
+
+def main(argv=None):
     """主函数"""
-    args = parse_args()
+    command_argv = list(sys.argv[1:] if argv is None else argv)
+    if command_argv and command_argv[0] == "bootstrap":
+        return _bootstrap_command(command_argv[1:])
+    args = parse_args(command_argv)
 
     print("=" * 60)
     print("🎯 统一监控系统")
@@ -290,6 +521,7 @@ def main():
             channels=args.wsj_channels,
             interval=args.wsj_interval,
             important_only=args.wsj_important,
+            ledger_path=args.ledger,
         )
         manager.register(wsj_adapter)
         enabled_count += 1
@@ -318,6 +550,26 @@ def main():
         manager.register(jin10_adapter)
         enabled_count += 1
 
+    if not args.disable_qihuo:
+        print(f"✅ 金十期货: {len(args.qihuo_channels)} 个频道")
+        qihuo_adapter = QihuoAdapter(
+            interval=args.qihuo_interval,
+            include_channels=tuple(args.qihuo_channels),
+            ledger_path=args.ledger,
+        )
+        manager.register(qihuo_adapter)
+        enabled_count += 1
+
+    if not args.disable_sina:
+        print(f"✅ 新浪财经期货: {len(args.sina_channels)} 个频道")
+        sina_adapter = SinaAdapter(
+            interval=args.sina_interval,
+            include_channels=tuple(args.sina_channels),
+            ledger_path=args.ledger,
+        )
+        manager.register(sina_adapter)
+        enabled_count += 1
+
     if args.enable_ppi100 and not args.disable_ppi100:
         print(f"✅ 生意社: {len(args.ppi100_cats)} 个分类")
         ppi100_adapter = PPI100Adapter(
@@ -335,6 +587,68 @@ def main():
             proxy=args.qhrb_proxy,
         )
         manager.register(qhrb_adapter)
+        enabled_count += 1
+
+    if not args.disable_oilprice:
+        print("✅ OilPrice main")
+        oilprice_adapter = OilPriceAdapter(
+            interval=args.oilprice_interval,
+            proxy=args.rss_proxy,
+            ledger_path=args.ledger,
+        )
+        manager.register(oilprice_adapter)
+        enabled_count += 1
+
+    if not args.disable_oilprice_energy:
+        print("✅ OilPrice Energy")
+        oilprice_energy_adapter = OilPriceEnergyAdapter(
+            interval=args.oilprice_energy_interval,
+            proxy=args.rss_proxy,
+            ledger_path=args.ledger,
+        )
+        manager.register(oilprice_energy_adapter)
+        enabled_count += 1
+
+    if not args.disable_wsj_markets:
+        print("✅ WSJ Markets")
+        wsj_adapter = WSJAdapter(
+            interval=args.wsj_markets_interval,
+            proxy=args.rss_proxy,
+            ledger_path=args.ledger,
+        )
+        manager.register(wsj_adapter)
+        enabled_count += 1
+
+    if not args.disable_wsj_economy:
+        print("✅ WSJ Economy")
+        wsj_economy_adapter = WSJEconomyAdapter(
+            interval=args.wsj_economy_interval,
+            proxy=args.rss_proxy,
+            ledger_path=args.ledger,
+        )
+        manager.register(wsj_economy_adapter)
+        enabled_count += 1
+
+    if not args.disable_fx678:
+        print("✅ 汇通网 FX678")
+        fx678_adapter = Fx678Adapter(
+            interval=args.fx678_interval,
+            proxy=args.rss_proxy,
+            pages=args.fx678_pages,
+            ledger_path=args.ledger,
+        )
+        manager.register(fx678_adapter)
+        enabled_count += 1
+
+    if not args.disable_fx678_forex:
+        print("✅ 汇通网外汇正文")
+        fx678_forex_adapter = Fx678ForexAdapter(
+            interval=args.fx678_forex_interval,
+            proxy=args.rss_proxy,
+            pages=args.fx678_pages,
+            ledger_path=args.ledger,
+        )
+        manager.register(fx678_forex_adapter)
         enabled_count += 1
 
     if enabled_count == 0:

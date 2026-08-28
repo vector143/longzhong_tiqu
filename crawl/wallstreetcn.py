@@ -144,6 +144,8 @@ class WallStreetCNLiveCrawler:
         """
         # 根据实际API响应字段调整
         author = item.get("author", {})
+        uri = item.get("uri") or ""
+        source_url = item.get("source_url") or item.get("url") or uri or ""
 
         return {
             "id": item.get("id"),
@@ -158,8 +160,9 @@ class WallStreetCNLiveCrawler:
                 if item.get("display_time")
                 else ""
             ),
-            "uri": item.get("uri", ""),
-            "url": item.get("uri", ""),
+            "uri": uri,
+            "url": item.get("url") or source_url,
+            "source_url": source_url,
             "source": "华尔街见闻",
             "channels": item.get("channels", []),
             "score": item.get("score", 0),
@@ -235,16 +238,27 @@ class WallStreetCNLiveCrawler:
                 try:
                     parsed = self.parse_live_item(item)
                     item_id = parsed.get("id")
+                    source_url = parsed.get("source_url") or parsed.get("url")
+                    has_stable_id = item_id is not None and (
+                        not isinstance(item_id, str) or bool(item_id.strip())
+                    )
+
+                    # 没有原站稳定ID且没有来源URL时，不能用标题或时间制造身份。
+                    if not has_stable_id and not source_url:
+                        continue
 
                     # 数据按时间倒序排列，命中旧ID后可直接停止翻页
-                    if last_id and item_id is not None and item_id <= last_id:
+                    if last_id is not None and has_stable_id and item_id <= last_id:
                         stop_pagination = True
                         break
 
-                    if item_id in seen_ids:
+                    identity = (
+                        ("id", str(item_id)) if has_stable_id else ("url", source_url)
+                    )
+                    if identity in seen_ids:
                         continue
 
-                    seen_ids.add(item_id)
+                    seen_ids.add(identity)
                     parsed_items.append(parsed)
                 except Exception as e:
                     print(f"⚠️ 解析快讯失败: {e}")

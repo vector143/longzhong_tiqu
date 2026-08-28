@@ -18,7 +18,12 @@ from .html_utils import (
     html_to_text_and_tables,
 )
 from .format_converter import AsyncFormatConverter
-from .cleaned_converter import CleanedConverter, ConversionResult
+from .cleaned_converter import (
+    CLEANED_JSON_KEYS,
+    CleanedConverter,
+    ConversionResult,
+    validate_cleaned_payload,
+)
 
 __all__ = [
     "html_table_to_markdown",
@@ -26,6 +31,8 @@ __all__ = [
     "html_table_to_data",
     "html_to_text_and_tables",
     "AsyncFormatConverter",
+    "CLEANED_JSON_KEYS",
     "CleanedConverter",
     "ConversionResult",
+    "validate_cleaned_payload",
 ]
